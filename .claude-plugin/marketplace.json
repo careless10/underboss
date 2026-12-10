@@ -1,0 +1,12 @@
+{
+  "name": "underboss",
+  "owner": { "name": "Uniqarn" },
+  "metadata": { "description": "Underboss: talk to your Claude Code sessions from your phone." },
+  "plugins": [
+    {
+      "name": "underboss",
+      "source": "./plugin",
+      "description": "Talk to your Claude Code sessions from your phone. Sets up the Underboss bridge on this computer, keeps it running, and sends your sessions' permission prompts to the Underboss app."
+    }
+  ]
+}

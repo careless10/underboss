@@ -1,0 +1,42 @@
+#!/usr/bin/env node
+// PreToolUse hook for the voice coordinator (wired in server/app/services/coordinator.ts): blocks
+// SendMessage to, and the revive and compact scripts for, sessions Menawer hid in the Voice app's Sessions tab
+// (storage/hidden-sessions.json). Anything else passes. Reads the hook's JSON on stdin; prints a
+// "deny" decision only when it blocks. Never fails closed on its own errors: no list, no block.
+import fs from 'node:fs'
+import path from 'node:path'
+
+const file = process.env.HIDDEN_FILE || path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'storage', 'hidden-sessions.json')
+let input = {}
+let hidden = []
+try {
+  input = JSON.parse(fs.readFileSync(0, 'utf8'))
+  hidden = JSON.parse(fs.readFileSync(file, 'utf8'))
+} catch {
+  process.exit(0)
+}
+if (!Array.isArray(hidden) || !hidden.length) process.exit(0)
+const names = hidden.map((h) => String(h).toLowerCase())
+const args = input.tool_input ?? {}
+let hit = null
+if (input.tool_name === 'SendMessage') {
+  // "fannan-orchestrator" or "fannan-orchestrator [3fa9c1]"
+  const to = String(args.to ?? '').replace(/\s*\[[^\]]*\]\s*$/, '').trim().toLowerCase()
+  if (names.includes(to)) hit = to
+} else if (input.tool_name === 'Bash') {
+  const cmd = String(args.command ?? '')
+  if (/revive\.py|compact\.mjs/.test(cmd)) {
+    const words = cmd.toLowerCase().match(/[^\s"'=]+/g) ?? []
+    hit = names.find((n) => words.includes(n)) ?? null
+  }
+}
+if (!hit) process.exit(0)
+process.stdout.write(
+  JSON.stringify({
+    hookSpecificOutput: {
+      hookEventName: 'PreToolUse',
+      permissionDecision: 'deny',
+      permissionDecisionReason: `${hit} is hidden in the Voice app, so it can't be messaged or woken. Tell Menawer it's hidden; he can show it again in the Voice app's Sessions tab.`,
+    },
+  })
+)

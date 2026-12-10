@@ -1,0 +1,804 @@
+import { spokenWordsRule } from '#services/spoken_words'
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import readline from 'node:readline'
+import app from '@adonisjs/core/services/app'
+import logger from '@adonisjs/core/services/logger'
+import env from '#start/env'
+import hub, { type TurnSource, type TurnState } from '#services/event_hub'
+import { registerMedia } from '#services/media'
+import { usageLimitMessage } from '#services/voice_guard'
+
+/**
+ * Owns one long-lived headless Claude Code process: the "voice coordinator".
+ *
+ * The bridge does not discover sessions or deliver messages itself. It hands Menawer's
+ * words to this Claude process over stream-json stdin. The process uses Claude Code's
+ * built-in ListAgents / SendMessage tools (and the existing message-session and
+ * agent-bridge skills) to talk to the existing sessions. Replies from those sessions
+ * arrive in this process as turns of their own, which we see on stdout and forward
+ * to the phone.
+ *
+ * Verified behaviour this relies on (Claude Code 2.1.289):
+ *  - a `uuid` on a stdin user message comes back as `command_lifecycle.command_uuid`
+ *  - turns injected by other sessions get their own (random) command_uuid
+ *  - `result.result` holds the final assistant text of every turn
+ */
+
+export interface TurnRecord {
+  id: string
+  text: string
+  source: TurnSource
+  status: 'queued' | 'running' | 'completed' | 'failed'
+  createdAt: number
+  result?: { state: TurnState; target: string | null; text: string }
+  error?: string
+}
+
+type Status = 'starting' | 'ready' | 'restarting' | 'down'
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+const HEADER_RE = /^\s*\[\[\s*state\s*=\s*([a-z]+)(?:\s+target\s*=\s*([^\]\s]+))?\s*\]\]\s*/i
+// `[[media: /abs/path]]` lines name images or videos to show on the phone (never spoken).
+const MEDIA_RE = /^[ \t]*\[\[\s*media\s*:\s*(.+?)\s*\]\][ \t]*$/gim
+// `[[link: https://… | title]]` lines become tappable buttons on the phone (never spoken).
+const LINK_RE = /^[ \t]*\[\[\s*link\s*:\s*(.+?)\s*\]\][ \t]*$/gim
+export type ReplyLink = { url: string; title: string }
+// `[[choices: B1 | B2 | B3]]`: the options a session asked him to pick from (2026-12-10), shown on the phone as
+// buttons under the reply and its pictures; a tap comes back as his own words. At most six, never spoken.
+const CHOICES_RE = /^[ \t]*\[\[\s*choices\s*:\s*(.+?)\s*\]\][ \t]*$/gim
+const MAX_CHOICES = 6
+const STATES: TurnState[] = ['answer', 'question', 'sent', 'ack', 'done', 'blocked', 'error']
+const MAX_TURNS = 300
+
+// The coordinator is resumed forever, so its context only grows, and every step re-reads
+// it all. Claude Code's own auto-compact waits until the 1M window is nearly full, long
+// after replies have become slow, so the bridge compacts much earlier, when it's idle.
+const COMPACT_INSTRUCTIONS =
+  'Keep only what the voice coordinator still needs: the focused session, which sessions it is ' +
+  'waiting on and for what, questions Menawer has not answered yet, and standing preferences or ' +
+  'rules he gave in this conversation. Drop finished exchanges and old status reports.'
+
+const compactLimit = () => env.get('COORDINATOR_COMPACT_TOKENS') ?? 100_000
+
+export function isTurnId(id: unknown): id is string {
+  return typeof id === 'string' && UUID_RE.test(id)
+}
+
+/** Split the coordinator's `[[state=… target=…]]` header from the spoken text. */
+export function parseReply(raw: string): {
+  state: TurnState
+  target: string | null
+  text: string
+  media: string[]
+  links: ReplyLink[]
+  choices: string[]
+} {
+  const media: string[] = []
+  const links: ReplyLink[] = []
+  const choices: string[] = []
+  raw = raw.replace(CHOICES_RE, (_, body: string) => {
+    for (const part of body.split('|')) {
+      const c = part.trim().replace(/^['"`«]|['"`»]$/g, '').trim().slice(0, 40)
+      if (c && choices.length < MAX_CHOICES && !choices.some((x) => x.toLowerCase() === c.toLowerCase())) choices.push(c)
+    }
+    return ''
+  })
+  raw = raw.replace(MEDIA_RE, (_, file: string) => (media.push(file.replace(/^['"`<]|['"`>]$/g, '')), ''))
+  raw = raw.replace(LINK_RE, (_, body: string) => {
+    const [rawUrl, ...rest] = body.split('|')
+    const url = rawUrl.trim().replace(/^<|>$/g, '')
+    // https only, at most four, short titles.
+    try {
+      if (links.length < 4 && new URL(url).protocol === 'https:') {
+        links.push({ url, title: (rest.join('|').trim() || new URL(url).hostname).slice(0, 80) })
+      }
+    } catch {}
+    return ''
+  })
+  const m = raw.match(HEADER_RE)
+  let state: TurnState = 'info'
+  let target: string | null = null
+  let text = raw
+  if (m) {
+    const s = m[1].toLowerCase() as TurnState
+    state = STATES.includes(s) ? s : 'info'
+    target = m[2] && m[2].toLowerCase() !== 'none' ? m[2] : null
+    text = raw.slice(m[0].length)
+  }
+  // Belt and braces for TTS: drop markdown the model might still emit.
+  text = text
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/^#+\s*/gm, '')
+    .replace(/^\s*[-*•]\s+/gm, '')
+    .replace(/\n{2,}/g, '\n')
+    .trim()
+  // A single option is no choice.
+  return { state, target, text, media, links, choices: choices.length >= 2 ? choices : [] }
+}
+
+class Coordinator {
+  #proc: ChildProcessWithoutNullStreams | null = null
+  #status: Status = 'down'
+  #stopping = false
+  #startedAt = 0
+  #restartDelay = 1000
+  #sessionId: string | null = null
+  #stderrTail = ''
+
+  #turns = new Map<string, TurnRecord>()
+  #active: Array<{ id: string; origin: 'user' | 'peer' }> = []
+  #toolUses = new Map<string, { turnId: string; name: string; to?: string }>()
+  #contextTokens = 0
+  #compactId: string | null = null
+  #compactTimer: NodeJS.Timeout | undefined
+  #calls = new Set<string>()
+  // Connection watchdog: the long-lived process's link to the API can go bad (ECONNRESET
+  // after 20-40 s hangs, seen 2026-10-09) while other sessions are fine. Claude Code keeps
+  // retrying on it for minutes; a fresh process gets a fresh connection in seconds.
+  #lastOutputAt = Date.now()
+  #limitSaidAt = 0 // when "out of usage" was last announced
+  #recycling: { reason: string; peer: boolean } | null = null
+  #stallTimer = setInterval(() => this.#checkStall(), 5000).unref()
+  #lastActivity = Date.now() // last turn or call end; compaction waits for quiet
+
+  get status() {
+    return {
+      status: this.#status,
+      sessionId: this.#sessionId,
+      busy: this.#active.length > 0,
+      queued: [...this.#turns.values()].filter((t) => t.status === 'queued').length,
+      name: this.#name,
+      context: this.#context,
+    }
+  }
+
+  /** Its context size against the point where the bridge compacts it (the app's orb fills toward it). */
+  get #context() {
+    return { tokens: this.#contextTokens, limit: compactLimit(), compacting: Boolean(this.#compactId) }
+  }
+
+  #lastContext = ''
+  #publishContext() {
+    const c = this.#context
+    const key = `${Math.round(c.tokens / 1000)}:${c.limit}:${c.compacting}`
+    if (key === this.#lastContext) return
+    this.#lastContext = key
+    hub.publish({ type: 'coordinator.context', ...c })
+  }
+
+  get #name() {
+    return env.get('COORDINATOR_NAME') || 'voice-coordinator'
+  }
+
+  /** The voice-bridge folder (holds coordinator/ and tools/), from dev or a compiled build. */
+  get #root() {
+    let dir = app.makePath()
+    for (let i = 0; i < 4; i++) {
+      if (fs.existsSync(path.join(dir, 'coordinator', 'VOICE_COORDINATOR.md'))) return dir
+      dir = path.dirname(dir)
+    }
+    throw new Error('Cannot find coordinator/VOICE_COORDINATOR.md above ' + app.makePath())
+  }
+
+  get #stateFile() {
+    return path.join(this.#root, 'storage', 'coordinator.json')
+  }
+
+  getTurn(id: string) {
+    return this.#turns.get(id)
+  }
+
+  start() {
+    if (this.#proc) return
+    this.#stopping = false
+    this.#loadState()
+    this.#spawn()
+  }
+
+  async stop() {
+    this.#stopping = true
+    clearInterval(this.#stallTimer)
+    const proc = this.#proc
+    if (!proc) return
+    proc.stdin.end()
+    await new Promise<void>((resolve) => {
+      const t = setTimeout(() => {
+        proc.kill('SIGTERM')
+        resolve()
+      }, 3000)
+      proc.once('exit', () => {
+        clearTimeout(t)
+        resolve()
+      })
+    })
+  }
+
+  /**
+   * Queue one utterance. Idempotent on `id`: a retry with the same id (flaky network,
+   * double tap) returns the existing record and is never sent to Claude twice. `shown`: what his
+   * Chat shows when Claude gets a tagged version (the tags are for Claude only).
+   */
+  submit(id: string, text: string, source: TurnSource, shown = text): { turn: TurnRecord; duplicate: boolean } {
+    const existing = this.#turns.get(id)
+    if (existing) return { turn: existing, duplicate: true }
+    if (!this.#proc || this.#status === 'down') {
+      throw new Error('The coordinator is not running')
+    }
+
+    const turn: TurnRecord = { id, text, source, status: 'queued', createdAt: Date.now() }
+    this.#lastActivity = Date.now()
+    clearTimeout(this.#compactTimer)
+    // Before the turn is added, or it always counts as busy: time spent idle isn't a stall.
+    if (!this.#busy) this.#lastOutputAt = Date.now()
+    this.#turns.set(id, turn)
+    this.#trimTurns()
+    hub.publish({ type: 'turn.queued', id, text: shown, source })
+    this.#write({ type: 'user', uuid: id, message: { role: 'user', content: text } })
+    return { turn, duplicate: false }
+  }
+
+  /** Ask Claude to stop the turn it is running (same control message the Agent SDK sends). */
+  interrupt() {
+    if (!this.#proc || !this.#active.length) return false
+    this.#write({
+      type: 'control_request',
+      request_id: randomUUID(),
+      request: { subtype: 'interrupt' },
+    })
+    return true
+  }
+
+  // ---------------------------------------------------------------------------
+
+  #args() {
+    const home = os.homedir()
+    const lastReply = path.join(this.#root, 'tools', 'last-reply.mjs')
+    const notes = path.join(this.#root, 'tools', 'notes.mjs')
+    const aliases = path.join(this.#root, 'tools', 'aliases.mjs')
+    const sessions = path.join(this.#root, 'tools', 'sessions.mjs')
+    const compact = path.join(this.#root, 'tools', 'compact.mjs')
+    const callback = path.join(this.#root, 'tools', 'callback.mjs')
+    const reminder = path.join(this.#root, 'tools', 'reminder.mjs')
+    // Directions and links on his phone outside a Live call (Fake real-time; /local/phone, 2026-12-01).
+    const phone = path.join(this.#root, 'tools', 'phone.mjs')
+    // Blocks SendMessage to, and reviving, sessions he hid in the Voice app (a hook, not an
+    // instruction: the coordinator can't talk its way past it).
+    const guard = path.join(this.#root, 'tools', 'hidden-guard.mjs')
+    const hooks = { hooks: { PreToolUse: [{ matcher: 'SendMessage|Bash', hooks: [{ type: 'command', command: `node ${guard}` }] }] } }
+    const revive = 'skills/message-session/revive.py'
+    const codex = 'skills/agent-bridge/bin'
+    const prompt = fs
+      .readFileSync(path.join(this.#root, 'coordinator', 'VOICE_COORDINATOR.md'), 'utf8')
+      .replaceAll('__LAST_REPLY__', lastReply)
+      .replaceAll('__NOTES__', notes)
+      .replaceAll('__ALIASES__', aliases)
+      .replaceAll('__SESSIONS__', sessions)
+      .replaceAll('__COMPACT__', compact)
+      .replaceAll('__CALLBACK__', callback)
+      .replaceAll('__REMINDER__', reminder)
+      .replaceAll('__PHONE__', phone) + (spokenWordsRule() ? `\n\n${spokenWordsRule()}\n` : '')
+
+    // Only these may run; with --permission-mode dontAsk everything else is denied
+    // without a prompt. The coordinator cannot approve anything for other sessions.
+    const allowed = [
+      'ListAgents',
+      'SendMessage',
+      'ToolSearch',
+      'Skill',
+      `Bash(node ${lastReply}:*)`,
+      `Bash(node ${notes}:*)`,
+      `Bash(node ${aliases}:*)`,
+      `Bash(node ${sessions}:*)`,
+      `Bash(node ${compact}:*)`,
+      `Bash(node ${callback}:*)`,
+      `Bash(node ${reminder}:*)`,
+      `Bash(node ${phone}:*)`,
+      `Bash(python3 ${home}/.claude/${revive}:*)`,
+      `Bash(python3 ~/.claude/${revive}:*)`,
+      `Bash(python3 -I ${home}/.claude/${revive}:*)`,
+      `Bash(python3 -I ~/.claude/${revive}:*)`,
+      `Bash(${home}/.claude/${codex}/codex-list.sh:*)`,
+      `Bash(~/.claude/${codex}/codex-list.sh:*)`,
+      `Bash(${home}/.claude/${codex}/codex-send.sh:*)`,
+      `Bash(~/.claude/${codex}/codex-send.sh:*)`,
+    ]
+    // His Google calendars (Menawer, 2026-11-20): the google-workspace connection this Mac already
+    // has (its own sign-ins, no key here), limited to the calendar tools, plus `date` for "tomorrow
+    // at 3". All five accounts are readable; new events go to `work` (VOICE_COORDINATOR.md).
+    // COORDINATOR_CALENDAR=0 in server/.env turns it off.
+    const calendar = env.get('COORDINATOR_CALENDAR') !== '0'
+    const mcpConfig = {
+      mcpServers: {
+        'google-workspace': { type: 'stdio', command: path.join(path.dirname(process.execPath), 'npx'), args: ['-y', 'google-workspace-mcp', 'serve'] },
+      },
+    }
+    if (calendar)
+      allowed.push(
+        'Bash(date)',
+        'Bash(date:*)',
+        ...['listAccounts', 'listCalendars', 'listCalendarEvents', 'getCalendarEvent', 'searchCalendarEvents', 'createCalendarEvent', 'updateCalendarEvent', 'deleteCalendarEvent'].map(
+          (t) => `mcp__google-workspace__${t}`
+        )
+      )
+
+    const args = [
+      '-p',
+      '--input-format', 'stream-json',
+      '--output-format', 'stream-json',
+      '--verbose',
+      '-n', this.#name,
+      '--model', env.get('COORDINATOR_MODEL') || 'sonnet',
+      '--effort', env.get('COORDINATOR_EFFORT') || 'low',
+      '--permission-mode', 'dontAsk',
+      '--permission-prompts', 'none',
+      // User settings carry the skills; local settings may carry broad allow rules.
+      '--setting-sources', 'user,project',
+      '--settings', JSON.stringify(hooks),
+      '--strict-mcp-config',
+      ...(calendar ? ['--mcp-config', JSON.stringify(mcpConfig)] : []),
+      '--tools', 'ListAgents,SendMessage,ToolSearch,Skill,Bash',
+      '--allowedTools', ...allowed,
+      '--append-system-prompt', prompt,
+      // Re-render the prompt on every request so edits to VOICE_COORDINATOR.md apply
+      // after a restart, even though the conversation itself is resumed.
+      '--system-prompt-snapshot', 'off',
+    ]
+    if (this.#sessionId) args.push('--resume', this.#sessionId)
+    return args
+  }
+
+  #spawn() {
+    this.#setStatus(this.#sessionId ? 'restarting' : 'starting')
+    const cwd = env.get('COORDINATOR_CWD') || path.join(this.#root, 'coordinator')
+    // Don't hand the bridge's own secrets to the Claude process.
+    const childEnv = { ...process.env }
+    for (const k of ['OPENAI_API_KEY', 'GEMINI_API_KEY', 'AUTH_PASSPHRASE', 'APP_KEY']) delete childEnv[k]
+
+    const proc = spawn(env.get('CLAUDE_BIN') || 'claude', this.#args(), {
+      cwd,
+      env: childEnv,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    this.#proc = proc
+    this.#startedAt = Date.now()
+    this.#stderrTail = ''
+
+    fs.mkdirSync(path.join(this.#root, 'storage'), { recursive: true })
+    const trace = env.get('COORDINATOR_TRACE')
+      ? fs.createWriteStream(path.join(this.#root, 'storage', 'coordinator-trace.ndjson'), { flags: 'a' })
+      : null
+    readline.createInterface({ input: proc.stdout }).on('line', (line) => {
+      if (!line.trim()) return
+      if (this.#proc === proc) this.#lastOutputAt = Date.now()
+      trace?.write(line + '\n')
+      let msg: any
+      try {
+        msg = JSON.parse(line)
+      } catch {
+        logger.debug({ line }, 'coordinator: non-JSON stdout')
+        return
+      }
+      try {
+        this.#onMessage(msg)
+      } catch (error) {
+        logger.error({ err: error }, 'coordinator: failed to handle message')
+      }
+    })
+    proc.stderr.on('data', (d) => {
+      this.#stderrTail = (this.#stderrTail + String(d)).slice(-2000)
+    })
+    proc.on('error', (error) => {
+      logger.error({ err: error }, 'coordinator: spawn failed')
+    })
+    proc.on('exit', (code, signal) => this.#onExit(code, signal))
+
+    // The process emits `system/init` only when the first turn starts, so it counts
+    // as ready once it has stayed up for a moment.
+    setTimeout(() => {
+      if (this.#proc === proc && this.#status !== 'ready') this.#setStatus('ready')
+      if (this.#proc === proc) this.#maybeCompact()
+    }, 1500)
+  }
+
+  #onExit(code: number | null, signal: string | null) {
+    const uptime = Date.now() - this.#startedAt
+    this.#proc = null
+    logger.warn({ code, signal, uptime, stderr: this.#stderrTail.slice(-500) }, 'coordinator exited')
+
+    // Anything still pending is lost with the process; tell the phone so it can retry.
+    for (const turn of this.#turns.values()) {
+      if (turn.status === 'queued' || turn.status === 'running') {
+        turn.status = 'failed'
+        turn.error = this.#recycling ? 'Claude connection error: restarted for a fresh connection' : 'The coordinator restarted before answering'
+        hub.publish({ type: 'turn.failed', id: turn.id, error: turn.error })
+        this.#turns.delete(turn.id) // let a retry with the same id go through
+      }
+    }
+    this.#active = []
+    this.#toolUses.clear()
+    this.#compactId = null
+    this.#publishContext()
+
+    if (this.#stopping) {
+      this.#setStatus('down')
+      return
+    }
+    if (this.#recycling) {
+      const { peer } = this.#recycling
+      this.#recycling = null
+      this.#setStatus('restarting', 'fresh connection')
+      setTimeout(() => {
+        if (this.#stopping) return
+        this.#spawn()
+        // A session's message was mid-way: make sure it still gets handled.
+        if (peer) {
+          setTimeout(
+            () =>
+              this.#write({
+                type: 'user',
+                uuid: randomUUID(),
+                message: {
+                  role: 'user',
+                  content:
+                    '[bridge note] Your connection to the API dropped and you were restarted. If the last message from a session above has no reply from you yet, handle it now; otherwise reply with only the header line.',
+                },
+              }),
+            2000
+          )
+        }
+      }, 300)
+      return
+    }
+    // A resume that dies immediately usually means the saved session is unusable.
+    if (uptime < 5000 && this.#sessionId) {
+      logger.warn('coordinator: resume failed quickly, starting a fresh coordinator session')
+      this.#sessionId = null
+      this.#saveState()
+    }
+    this.#restartDelay = uptime > 60_000 ? 1000 : Math.min(this.#restartDelay * 2, 30_000)
+    this.#setStatus('restarting', `restarting in ${Math.round(this.#restartDelay / 1000)}s`)
+    setTimeout(() => !this.#stopping && this.#spawn(), this.#restartDelay)
+  }
+
+  #onMessage(msg: any) {
+    switch (msg.type) {
+      case 'system':
+        if (msg.subtype === 'init' && msg.session_id) {
+          if (msg.session_id !== this.#sessionId) {
+            this.#sessionId = msg.session_id
+            this.#saveState()
+          }
+          if (this.#status !== 'ready') this.#setStatus('ready')
+        } else if (msg.subtype === 'api_error') {
+          logger.warn({ error: msg.error?.formatted ?? msg.error?.message }, 'coordinator: API error')
+          if (this.#busy) this.#recycle('api_error')
+        } else if (msg.subtype === 'compact_boundary') {
+          logger.info({ before: msg.compact_metadata?.pre_tokens, trigger: msg.compact_metadata?.trigger }, 'coordinator: compacted')
+          this.#contextTokens = 0
+          this.#saveState()
+          this.#publishContext()
+        } else if (msg.subtype === 'permission_denied') {
+          logger.info({ tool: msg.tool_name, reason: msg.message }, 'coordinator: tool denied')
+        }
+        return
+
+      case 'command_lifecycle':
+        if (msg.command_uuid === this.#compactId) {
+          if (msg.state !== 'started') {
+            this.#compactId = null
+            this.#publishContext()
+            this.#maybeCompact()
+          }
+          return
+        }
+        return this.#onLifecycle(msg.command_uuid, msg.state)
+
+      case 'assistant': {
+        const u = msg.message?.usage
+        const ctx = u ? (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) : 0
+        if (ctx > 0) this.#contextTokens = ctx
+        for (const block of msg.message?.content ?? []) {
+          if (block.type === 'tool_use') this.#onToolUse(block)
+        }
+        return
+      }
+
+      case 'user':
+        if (Array.isArray(msg.message?.content)) {
+          for (const block of msg.message.content) {
+            if (block.type === 'tool_result') this.#onToolResult(block)
+          }
+        }
+        return
+
+      case 'result':
+        this.#lastActivity = Date.now()
+        this.#onResult(msg)
+        this.#saveState()
+        this.#publishContext()
+        this.#maybeCompact()
+        return
+    }
+  }
+
+  get #busy() {
+    return this.#active.length > 0 || [...this.#turns.values()].some((t) => t.status === 'queued' || t.status === 'running')
+  }
+
+  #checkStall() {
+    const limit = env.get('COORDINATOR_STALL_MS') ?? 25_000
+    if (!limit || !this.#proc || this.#recycling || this.#compactId || this.#toolUses.size) return
+    if (this.#busy && Date.now() - this.#lastOutputAt > limit) this.#recycle('stalled')
+  }
+
+  /** Restart the process for a fresh API connection. Live retries the failed request itself. */
+  #recycle(reason: string) {
+    if (this.#recycling || !this.#proc) return
+    this.#recycling = { reason, peer: this.#active.some((a) => a.origin === 'peer') }
+    logger.warn({ reason, silentMs: Date.now() - this.#lastOutputAt }, 'coordinator: restarting for a fresh connection')
+    this.#proc.kill('SIGTERM')
+  }
+
+  get inCall() {
+    return this.#calls.size > 0
+  }
+
+  /** Live and Live G calls report in, so compaction never runs while he's talking. */
+  callOpened(key: string) {
+    this.#calls.add(key)
+    clearTimeout(this.#compactTimer)
+  }
+
+  callClosed(key: string) {
+    if (!this.#calls.delete(key)) return
+    this.#lastActivity = Date.now()
+    this.#maybeCompact()
+  }
+
+  /**
+   * Two rules. Past COORDINATOR_COMPACT_TOKENS, compact once there's been no call and no
+   * request for COORDINATOR_COMPACT_QUIET_MINUTES. Past COORDINATOR_COMPACT_MAX_TOKENS
+   * (a safety net), compact at the first gap with no call open and nothing in flight.
+   */
+  #maybeCompact() {
+    clearTimeout(this.#compactTimer)
+    const limit = compactLimit()
+    const max = env.get('COORDINATOR_COMPACT_MAX_TOKENS') ?? 250_000
+    const quietMs = (env.get('COORDINATOR_COMPACT_QUIET_MINUTES') ?? 5) * 60_000
+    if (!limit || this.#contextTokens < limit || this.#compactId || this.#calls.size) return
+    const urgent = this.#contextTokens >= max
+    const wait = urgent ? 5000 : Math.max(5000, this.#lastActivity + quietMs - Date.now())
+    this.#compactTimer = setTimeout(() => {
+      const busy = this.#active.length > 0 || [...this.#turns.values()].some((t) => t.status === 'queued' || t.status === 'running')
+      if (busy || this.#calls.size || !this.#proc || this.#compactId) return
+      if (!urgent && Date.now() - this.#lastActivity < quietMs) return this.#maybeCompact()
+      this.#compactId = randomUUID()
+      logger.info({ contextTokens: this.#contextTokens, urgent }, 'coordinator: compacting')
+      this.#publishContext()
+      this.#write({ type: 'user', uuid: this.#compactId, message: { role: 'user', content: `/compact ${COMPACT_INSTRUCTIONS}` } })
+    }, wait)
+  }
+
+  /**
+   * Lifecycle frames bracket each command. A message from another session can arrive
+   * while one of our turns is running; Claude then folds it into that turn (a nested
+   * started/completed pair) instead of answering it separately.
+   */
+  #onLifecycle(id: string, state: string) {
+    if (state === 'started') {
+      const userTurn = this.#turns.get(id)
+      const origin = userTurn ? 'user' : 'peer'
+      if (userTurn) userTurn.status = 'running'
+      this.#active.push({ id, origin })
+      if (this.#active.length === 1) {
+        hub.publish({ type: 'turn.started', id, origin })
+      } else {
+        const outer = this.#active[0]
+        hub.publish({
+          type: 'activity',
+          id: outer.id,
+          label: origin === 'peer' ? 'A session sent an update' : 'Folding in your next request',
+        })
+      }
+    } else if (state === 'completed' || state === 'cancelled' || state === 'failed') {
+      // 'cancelled' is what an interrupt produces (verified); 'failed' is handled the same.
+      this.#active = this.#active.filter((a) => a.id !== id)
+      // A user turn that ends without any result naming it still needs an answer.
+      const userTurn = this.#turns.get(id)
+      if (userTurn && (userTurn.status === 'queued' || userTurn.status === 'running')) {
+        this.#finish(id, 'user', '', state !== 'completed', state === 'cancelled' ? 'error_during_execution' : undefined)
+      }
+    }
+  }
+
+  #onToolUse(block: any) {
+    const turnId = this.#active[0]?.id ?? 'unknown'
+    const input = block.input ?? {}
+    this.#toolUses.set(block.id, { turnId, name: block.name, to: input.to })
+    if (String(block.name).startsWith('mcp__google-workspace__')) return this.#onToolUseCalendar(turnId, block.name, input)
+    switch (block.name) {
+      case 'ListAgents':
+        return hub.publish({ type: 'activity', id: turnId, label: 'Checking sessions' })
+      case 'SendMessage':
+        return hub.publish({ type: 'delivery', id: turnId, to: String(input.to ?? '?'), status: 'sending' })
+      case 'Skill':
+        return hub.publish({ type: 'activity', id: turnId, label: `Using ${input.skill ?? 'a skill'}` })
+      case 'Bash': {
+        const cmd = String(input.command ?? '')
+        const tag = reminderTag(cmd)
+        if (tag) hub.publish({ type: 'turn.tag', id: turnId, kind: 'reminder', ...tag })
+        else if (cmd.includes('codex-')) hub.publish({ type: 'turn.tag', id: turnId, kind: 'codex' })
+        const label = cmd.includes('last-reply')
+          ? 'Reading the last response'
+          : cmd.includes('revive.py')
+            ? 'Reviving a session'
+            : cmd.includes('codex-')
+              ? 'Contacting Codex'
+              : 'Running a helper'
+        return hub.publish({ type: 'activity', id: turnId, label })
+      }
+    }
+  }
+
+  #onToolUseCalendar(turnId: string, name: string, input: any) {
+    const action = { createCalendarEvent: 'added', updateCalendarEvent: 'changed', deleteCalendarEvent: 'removed' }[name.replace('mcp__google-workspace__', '')]
+    if (!action) return
+    const title = typeof input.summary === 'string' ? input.summary.slice(0, 80) : undefined
+    const when = String(input.startDateTime ?? input.startDate ?? '') || undefined
+    hub.publish({ type: 'turn.tag', id: turnId, kind: 'calendar', action, title, when })
+  }
+
+  #onToolResult(block: any) {
+    const use = this.#toolUses.get(block.tool_use_id)
+    if (!use) return
+    this.#toolUses.delete(block.tool_use_id)
+    if (use.name !== 'SendMessage') return
+
+    const text = Array.isArray(block.content)
+      ? block.content.map((c: any) => c.text ?? '').join('')
+      : String(block.content ?? '')
+    let ok = !block.is_error
+    let detail = text
+    try {
+      const parsed = JSON.parse(text)
+      ok = ok && parsed.success !== false
+      detail = parsed.message ?? text
+    } catch {}
+    hub.publish({
+      type: 'delivery',
+      id: use.turnId,
+      to: String(use.to ?? '?'),
+      status: ok ? 'delivered' : 'failed',
+      detail: detail.slice(0, 300),
+    })
+  }
+
+  /**
+   * `result.user_message_uuids` names the stdin messages this result answers (our turn
+   * ids). No ids means the turn was started by another session.
+   */
+  #onResult(msg: any) {
+    const isError = Boolean(msg.is_error) || msg.subtype !== 'success'
+    const text = typeof msg.result === 'string' ? msg.result : ''
+    const ids: string[] = (msg.user_message_uuids ?? (msg.user_message_uuid ? [msg.user_message_uuid] : []))
+      .filter((id: string) => this.#turns.has(id))
+    if (ids.length) {
+      for (const id of ids) this.#finish(id, 'user', text, isError, msg.subtype)
+      return
+    }
+    const outer = this.#active.find((a) => a.origin === 'peer')
+    this.#finish(outer?.id ?? `peer-${randomUUID()}`, 'peer', text, isError, msg.subtype)
+  }
+
+  #finish(id: string, origin: 'user' | 'peer', raw: string, isError: boolean, subtype?: string) {
+    const turn = this.#turns.get(id)
+    if (turn && (turn.status === 'completed' || turn.status === 'failed')) return
+
+    // Claude Code reports API/connection failures as error results with text like
+    // "API Error: Connection error". Treat them as failures (Live retries those) rather
+    // than speaking the error text as if it were an answer.
+    if (isError && raw && /api error|connection|unable to connect|overloaded|network|timed out|fetch failed/i.test(raw)) {
+      const error = `Claude connection error: ${raw.replace(/\s+/g, ' ').slice(0, 140)}`
+      if (turn) {
+        turn.status = 'failed'
+        turn.error = error
+      }
+      hub.publish({ type: 'turn.failed', id, error })
+      return
+    }
+    if (isError && !raw) {
+      const error = subtype === 'error_during_execution' ? 'Stopped' : `Claude error (${subtype ?? 'unknown'})`
+      if (turn) {
+        turn.status = 'failed'
+        turn.error = error
+      }
+      hub.publish({ type: 'turn.failed', id, error })
+      return
+    }
+    // Out of usage: say it plainly, with the reset in Kuwait time, so the voice doesn't guess.
+    // Session notices keep arriving while it lasts; one announcement per 10 minutes is enough.
+    const limit = usageLimitMessage(raw)
+    if (limit) {
+      const repeat = origin === 'peer' && Date.now() - this.#limitSaidAt < 10 * 60_000
+      if (!repeat) this.#limitSaidAt = Date.now()
+      raw = repeat ? '' : `[[state=blocked]] ${limit}`
+    }
+    const { media: files, links, choices, ...parsed } = raw.trim()
+      ? parseReply(raw)
+      : { state: 'info' as TurnState, target: null, text: '', media: [], links: [] as ReplyLink[], choices: [] as string[] }
+    if (turn) {
+      turn.status = 'completed'
+      turn.result = parsed
+    }
+    const media = files.slice(0, 8).flatMap((f) => registerMedia(f, parsed.target) ?? [])
+    // Empty peer turns (an update Claude chose not to surface) are not worth an event.
+    if (origin === 'peer' && !parsed.text && !media.length && !links.length) return
+    hub.publish({
+      type: 'turn.completed',
+      id,
+      origin,
+      ...parsed,
+      ...(media.length ? { media } : {}),
+      ...(links.length ? { links } : {}),
+      ...(choices.length ? { choices } : {}),
+    })
+  }
+
+  #write(obj: unknown) {
+    const line = JSON.stringify(obj)
+    if (env.get('COORDINATOR_TRACE')) {
+      fs.appendFileSync(path.join(this.#root, 'storage', 'coordinator-trace.ndjson'), `{"_stdin":${line}}\n`)
+    }
+    this.#proc?.stdin.write(line + '\n')
+  }
+
+  #setStatus(status: Status, detail?: string) {
+    this.#status = status
+    hub.publish({ type: 'coordinator', status, detail })
+  }
+
+  #trimTurns() {
+    while (this.#turns.size > MAX_TURNS) {
+      const oldest = this.#turns.keys().next().value!
+      this.#turns.delete(oldest)
+    }
+  }
+
+  #loadState() {
+    try {
+      const data = JSON.parse(fs.readFileSync(this.#stateFile, 'utf8'))
+      if (typeof data.sessionId === 'string') this.#sessionId = data.sessionId
+      if (typeof data.contextTokens === 'number') this.#contextTokens = data.contextTokens
+    } catch {}
+  }
+
+  #saveState() {
+    fs.mkdirSync(path.dirname(this.#stateFile), { recursive: true })
+    fs.writeFileSync(this.#stateFile, JSON.stringify({ sessionId: this.#sessionId, contextTokens: this.#contextTokens }, null, 2))
+  }
+}
+
+const coordinator = new Coordinator()
+export default coordinator
+
+/**
+ * A reminder the coordinator set or cancelled with tools/reminder.mjs, for Chat's label: `set "YYYY-MM-DD HH:MM" <text>`,
+ * `in <minutes> <text>` or `cancel <number>`; null for anything else (list, now).
+ */
+export function reminderTag(cmd: string): { action: string; when?: string } | null {
+  const m = cmd.match(/reminder\.mjs['"]?\s+(set|in|cancel)\b\s*(.*)$/s)
+  if (!m) return null
+  if (m[1] === 'cancel') return { action: 'cancelled' }
+  if (m[1] === 'in') {
+    const minutes = Number(m[2].match(/^['"]?(\d+(?:\.\d+)?)/)?.[1])
+    return { action: 'set', when: Number.isFinite(minutes) ? new Date(Date.now() + minutes * 60_000).toISOString() : undefined }
+  }
+  const when = m[2].match(/^['"]?(\d{4}-\d{2}-\d{2}[ T]\d{1,2}:\d{2})/)?.[1]
+  return { action: 'set', when }
+}

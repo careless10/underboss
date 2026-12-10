@@ -1,0 +1,68 @@
+#!/bin/sh
+# Build the current working tree and put it live without ever cutting a call.
+#   bin/deploy-when-idle.sh          (waits for calls to end)
+#   bin/deploy-when-idle.sh --now    (deploys at once and ends any open call; when he asks)
+#
+# 1. Builds the web app and server in .staging/ (a scratch copy, gitignored), so the
+#    running bridge keeps serving from server/build until the swap.
+# 2. Waits until no Live call is open and nothing call-related happened for 20 s.
+# 3. Swaps the build into server/build (dependencies included) and restarts the
+#    local.voice-bridge LaunchAgent, then checks /healthz.
+#
+# Menawer allowed this one script in his Claude Code settings so a "deploy" he gives by
+# voice (via voice-coordinator) can run without him typing it in a session.
+set -e
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+STAGE="$ROOT/.staging"
+# VOICE_LABEL picks the LaunchAgent (and its log): local.voice-bridge-dev for the Voice Dev test bridge
+# (bin/dev.mjs deploy). Unset = his real bridge, as always.
+LABEL="${VOICE_LABEL:-local.voice-bridge}"
+LOG="$HOME/Library/Logs/$LABEL.log"
+PORT="$(sed -n 's/^PORT=\([0-9][0-9]*\)$/\1/p' "$ROOT/server/.env" 2>/dev/null | head -1)"; PORT="${PORT:-3333}" # the bridge's port (server/.env)
+
+echo "› staging a build in $STAGE"
+mkdir -p "$STAGE"
+rsync -a --delete \
+  --exclude node_modules --exclude .staging --exclude .git --exclude 'server/build' --exclude mobile \
+  --exclude storage --exclude 'server/public' --exclude 'e2e/out' --exclude eval \
+  "$ROOT/" "$STAGE/"
+ln -sfn "$ROOT/server/node_modules" "$STAGE/server/node_modules"
+ln -sfn "$ROOT/web/node_modules" "$STAGE/web/node_modules"
+(cd "$STAGE/web" && npx vite build >/dev/null)
+# The phone app's web build, at /app/ (built from the live mobile/ folder, which isn't staged).
+bash "$ROOT/bin/build-mobile-web.sh" "$STAGE/server/public/app" >/dev/null
+(cd "$STAGE/server" && node ace build >/dev/null)
+(cd "$STAGE/server/build" && npm ci --omit=dev --no-audit --no-fund >/dev/null)
+echo "› build ready"
+
+open_call() {
+  grep -a -E '"msg":"(liveg: (phone connected|call ended)|live: session (started|closed))' "$LOG" | tail -400 | node -e '
+    let g = false, l = false
+    for (const x of require("fs").readFileSync(0, "utf8").trim().split("\n")) {
+      try {
+        const j = JSON.parse(x)
+        if (j.msg === "liveg: phone connected") g = true
+        if (j.msg === "liveg: call ended") g = false
+        if (j.msg === "live: session started") l = true
+        if (j.msg === "live: session closed") l = false
+      } catch {}
+    }
+    process.exit(g || l ? 0 : 1)'
+}
+recent() {
+  t=$(grep -a -E '"msg":"(live|liveg):' "$LOG" | tail -1 | node -e 'try{process.stdout.write(String(JSON.parse(require("fs").readFileSync(0,"utf8")).time))}catch{process.stdout.write("0")}')
+  [ $(( $(date +%s)000 - t )) -lt 20000 ]
+}
+
+set +e
+if [ "$1" = "--now" ]; then
+  echo "$(date +%T) deploying now (asked for), even if a call is open"
+else
+  while open_call || recent; do sleep 10; done
+  echo "$(date +%T) no call open: deploying"
+fi
+rsync -a --delete "$STAGE/server/build/" "$ROOT/server/build/"
+rsync -a --delete "$STAGE/server/build/public/" "$ROOT/server/public/"
+launchctl kickstart -k "gui/$(id -u)/$LABEL"
+for i in $(seq 1 30); do curl -sf http://127.0.0.1:$PORT/healthz >/dev/null && break; sleep 1; done
+echo "$(date +%T) healthz: $(curl -s http://127.0.0.1:$PORT/healthz)"

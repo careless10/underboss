@@ -1,0 +1,393 @@
+/*
+|--------------------------------------------------------------------------
+| Routes file
+|--------------------------------------------------------------------------
+|
+| The routes file is used for defining the HTTP routes.
+|
+*/
+
+import env from '#start/env'
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import router from '@adonisjs/core/services/router'
+import app from '@adonisjs/core/services/app'
+import { middleware } from '#start/kernel'
+import { projectRoot } from '#services/paths'
+import { notify, ring } from '#services/push'
+import { isHidden } from '#services/hidden'
+import { startCompact } from '#services/compact_flow'
+import type { HttpContext } from '@adonisjs/core/http'
+
+const AuthController = () => import('#controllers/auth_controller')
+const TurnsController = () => import('#controllers/turns_controller')
+const EventsController = () => import('#controllers/events_controller')
+const SpeechController = () => import('#controllers/speech_controller')
+const LiveController = () => import('#controllers/live_controller')
+const MediaController = () => import('#controllers/media_controller')
+const QueueController = () => import('#controllers/queue_controller')
+const PushController = () => import('#controllers/push_controller')
+const NotesController = () => import('#controllers/notes_controller')
+const AliasesController = () => import('#controllers/aliases_controller')
+const PermissionsController = () => import('#controllers/permissions_controller')
+const DenialsController = () => import('#controllers/denials_controller')
+const RemindersController = () => import('#controllers/reminders_controller')
+const AttachmentsController = () => import('#controllers/attachments_controller')
+
+router
+  .group(() => {
+    router.post('pair', [AuthController, 'pair'])
+    router.post('logout', [AuthController, 'logout'])
+    router.get('me', [AuthController, 'me'])
+
+    router
+      .group(() => {
+        router.get('status', [SpeechController, 'status'])
+        // Settings › Restart server (Menawer, 2026-11-30: the coordinator stayed stuck on a usage-limit
+        // error after the limit had reset, and only restarting it on the Mac fixed it). One button for
+        // both: it answers, stops the coordinator cleanly, and exits; launchd's KeepAlive starts the
+        // bridge again (~10 s), which starts the coordinator, resuming the same conversation.
+        router.post('server/restart', async ({ response }) => {
+          const { default: logger } = await import('@adonisjs/core/services/logger')
+          logger.warn('server: restart asked from the app (bridge and coordinator)')
+          setTimeout(async () => {
+            try {
+              const { default: coordinator } = await import('#services/coordinator')
+              await Promise.race([coordinator.stop(), new Promise((r) => setTimeout(r, 4000))])
+            } catch {}
+            process.exit(0)
+          }, 300)
+          return response.accepted({ ok: true, backInS: 15 })
+        })
+        router.get('sessions', [SpeechController, 'sessions'])
+        router.post('sessions/:name/mode', [SpeechController, 'mode']).where('name', /^[\w.-]{1,120}$/)
+        router.post('sessions/:name/compact', [SpeechController, 'compact']).where('name', /^[\w.-]{1,120}$/)
+        router.post('sessions/:name/hidden', [SpeechController, 'hide']).where('name', /^[\w.-]{1,120}$/)
+        router.get('terminal', [SpeechController, 'terminal'])
+        router.get('events', [EventsController, 'stream'])
+        router.post('turns', [TurnsController, 'store'])
+        router.post('turns/:id/segment', [TurnsController, 'segment']) // Smart Turn pieces (services/turn_segments.ts)
+        router.get('turns/:id', [TurnsController, 'show'])
+        // Fake real-time and Tap: was this reply read aloud to the end, or cut off? (services/spoken.ts)
+        router.post('turns/:id/spoken', async ({ params, request, response }) => {
+          const { markSpoken } = await import('#services/spoken')
+          const status = request.input('status')
+          const via = request.input('via') === 'tap' ? 'tap' : 'fake-real-time'
+          if (typeof params.id !== 'string' || !/^[0-9a-f-]{36}$/i.test(params.id)) return response.badRequest({ error: 'id must be a UUID' })
+          if (status !== 'read' && status !== 'cut') return response.badRequest({ error: "status must be 'read' or 'cut'" })
+          return { status: markSpoken(params.id, status, via) }
+        })
+        router.post('interrupt', [TurnsController, 'interrupt'])
+        router.post('tts', [SpeechController, 'tts'])
+        // Pre-recorded quick replies were removed on 2026-12-04 (Menawer: the written line + voice is better;
+        // archive/quick-clips-2026-12-04.tar.gz). Builds up to 102 still ask for the list at the start of each
+        // run: "none" makes them send no clips key, so they get the written line too.
+        router.get('quick-clips', async () => ({ enabled: false }))
+        router.post('tts/stream', [SpeechController, 'ttsStream']) // one Gemini request, streamed (services/tts_stream.ts)
+        router.get('speak/:seq', [SpeechController, 'speak']).where('seq', /^\d+$/)
+        router.get('live', [LiveController, 'status'])
+        router.post('live/session', [LiveController, 'start'])
+        router.post('live/close', [LiveController, 'close'])
+        router.get('live/transcript', [LiveController, 'transcript'])
+        router.post('direct', [LiveController, 'direct'])
+        router.post('live/log', [LiveController, 'log'])
+        router.post('liveg/ticket', [LiveController, 'ticket'])
+        router.post('attachments', [AttachmentsController, 'store'])
+        router.get('media', [MediaController, 'index'])
+        router.delete('media/:id', [MediaController, 'destroy']).where('id', /^[0-9a-f]{32}$/)
+        router.get('queue', [QueueController, 'index'])
+        router.post('queue/read-all', [QueueController, 'readAll'])
+        router.delete('queue', [QueueController, 'clear'])
+        router.post('queue/:id/read', [QueueController, 'read']).where('id', /^[0-9a-f]{16}$/)
+        router.delete('queue/:id', [QueueController, 'destroy']).where('id', /^[0-9a-f]{16}$/)
+        router.get('notes', [NotesController, 'index'])
+        router.post('notes', [NotesController, 'save'])
+        router.post('notes/delete', [NotesController, 'destroy'])
+        router.get('notes/image/:file', [NotesController, 'image'])
+        router.get('reminders', [RemindersController, 'index'])
+        // Session updates for Fake real-time, asked every few seconds while it runs: the event stream can
+        // die unnoticed with the phone locked, and updates had only that path (2026-11-23: two of
+        // fannan-orchestrator's replies reached Chat later but were never spoken). Answers to his own
+        // turns already had their poll (GET /api/turns/:id). since = a time from an earlier `now`.
+        router.get('updates', async ({ request }) => {
+          const now = Date.now()
+          const since = Number(request.input('since'))
+          if (!Number.isFinite(since) || since <= 0) return { now, events: [], spoken: [] }
+          // Also directions, links and browser steps for it (phone_actions.ts); older apps ignore those and `spoken`.
+          // From Chat history too, so a bridge restart loses nothing; `spoken`: ids already read aloud (session_updates.ts).
+          const { sessionUpdatesSince } = await import('#services/session_updates')
+          return { now, ...sessionUpdatesSince(since) }
+        })
+        // The in-app browser's answer to a browser step sent while Fake real-time runs (phone_actions.ts).
+        router.post('phone/browser-result', async ({ request, response }) => {
+          const id = String(request.input('id') ?? '')
+          if (!/^p[0-9a-f]{12}$/.test(id)) return response.badRequest({ error: 'Bad id' })
+          const { browserResult } = await import('#services/phone_actions')
+          return { ok: browserResult(id, String(request.input('result') ?? '')) }
+        })
+        // A paid Dhai Voice account's balance (docs/relay-billing-plan.md 7.1): { relay: false } on a bridge with its own keys.
+        router.get('account', async () => {
+          const { accountSummary } = await import('#services/relay')
+          return accountSummary()
+        })
+        // The Calendar tab: his Google calendars' events, `from` a date (default today) for `days` (services/calendar.ts).
+        router.get('calendar', async ({ request }) => {
+          const { calendarRange, listEvents } = await import('#services/calendar')
+          const { from, days } = calendarRange({ from: request.input('from'), days: request.input('days') })
+          return listEvents(from, days)
+        })
+        router.delete('reminders/:id', [RemindersController, 'destroy']).where('id', /^[0-9a-f-]{36}$/)
+        router.post('reminders/:id/scheduled', [RemindersController, 'scheduled']).where('id', /^[0-9a-f-]{36}$/)
+        router.get('aliases', [AliasesController, 'index'])
+        router.post('aliases', [AliasesController, 'save'])
+        router.post('aliases/delete', [AliasesController, 'destroy'])
+        router.get('permissions', [PermissionsController, 'index'])
+        router.post('permissions/:id', [PermissionsController, 'answer']).where('id', /^[0-9a-f]{16}$/)
+        router.get('denials', [DenialsController, 'index'])
+        router.post('denials/:id/allow', [DenialsController, 'allow']).where('id', /^[0-9a-f]{16}$/)
+        router.get('rules', [DenialsController, 'rules'])
+        router.post('rules/automode/remove', [DenialsController, 'removeAuto'])
+        router.get('push', [PushController, 'show'])
+        router.post('push/subscribe', [PushController, 'subscribe'])
+        router.post('push/unsubscribe', [PushController, 'unsubscribe'])
+        router.post('push/test', [PushController, 'test'])
+        router.get('push/native', [PushController, 'nativeInfo'])
+        router.post('push/native', [PushController, 'native'])
+        router.post('push/test-call', [PushController, 'testCall'])
+        router.get('push/prefs', [PushController, 'prefs'])
+        router.post('push/prefs', [PushController, 'setPrefs'])
+        router.post('presence', [PushController, 'presence'])
+        // Fake real-time running on the phone (build 83+, every 30 s while on): it says updates itself, so no ring or notification (presence.ts).
+        router.post('handsfree', async ({ request }) => {
+          const { setHandsFree } = await import('#services/presence')
+          // build 94+ also says it opens directions, links and browser steps (phone_actions.ts)
+          setHandsFree(Boolean(request.input('on')), Date.now(), request.input('actions') === true)
+          return { ok: true }
+        })
+        // The phone's debug sheet (Live screen, bug button, 2026-12-02): the bridge's last minutes of log,
+        // newest first, and what it's doing now (services/debug_log.ts).
+        router.get('debug/recent', async ({ request }) => {
+          const { recentLines } = await import('#services/debug_log')
+          const { default: coordinator } = await import('#services/coordinator')
+          const { handsFreeActive, presenceMode } = await import('#services/presence')
+          const minutes = Math.min(60, Math.max(1, Number(request.input('minutes')) || 10))
+          const limit = Math.min(500, Math.max(10, Number(request.input('limit')) || 200))
+          const c = coordinator.status
+          const now = { at: Date.now(), coordinator: { status: c.status, busy: c.busy, queued: c.queued }, presence: presenceMode(), handsFree: handsFreeActive() }
+          try {
+            return { now, lines: await recentLines(minutes, limit) }
+          } catch (error) {
+            return { now, lines: [], error: `Couldn't read the log: ${(error as Error).message}` }
+          }
+        })
+      })
+      .use(middleware.auth())
+  })
+  .prefix('/api')
+
+router.get('/healthz', () => ({ ok: true }))
+
+// Media files: signed in, or a signed link (video players don't send the cookie). See MediaController.
+router.get('/api/media/:id', [MediaController, 'show']).where('id', /^[0-9a-f]{32}$/)
+// A streamed answer's MP3: the random id comes only from the signed-in POST /api/tts/stream; the phone's player can't send the cookie.
+router.get('/api/tts/stream/:id', [SpeechController, 'ttsStreamPlay']).where('id', /^[0-9a-f]{32}$/)
+
+// Local-only endpoints, for scripts on this computer (`node bin/ring.mjs "message"`, the
+// blocked-action hook): the request must come from loopback without the tunnel's forwarding
+// headers, and carry the token in storage/local-token (readable by the Mac's user alone).
+function isLocal(request: HttpContext['request']) {
+  const viaTunnel = request.header('cf-connecting-ip') || request.header('x-forwarded-for')
+  const loopback = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.request.socket.remoteAddress ?? '')
+  let token = ''
+  try {
+    token = fs.readFileSync(path.join(projectRoot(), 'storage', 'local-token'), 'utf8').trim()
+  } catch {}
+  const given = Buffer.from(String(request.header('x-local-token') ?? ''))
+  const ok = token.length >= 32 && given.length === Buffer.byteLength(token) && crypto.timingSafeEqual(given, Buffer.from(token))
+  return !viaTunnel && loopback && ok
+}
+router.post('/local/ring', async ({ request, response }) => {
+  if (!isLocal(request)) return response.forbidden({ error: 'Local only' })
+  const text = String(request.input('text') ?? '').slice(0, 1500) || 'Test call from your bridge.'
+  return { rang: await ring(text, env.get('COORDINATOR_NAME') || 'voice-coordinator') }
+})
+// Speech in the Live call's voice for clips made on this Mac (the phone's waiting and ready words,
+// mobile/scripts/render-words.mjs): Gemini TTS with the bridge's own key, so scripts never handle it.
+// Body: { text, voice?, style? }; `style` is the delivery, never spoken (geminiStyledSpeech).
+router.post('/local/tts', async ({ request, response }) => {
+  if (!isLocal(request)) return response.forbidden({ error: 'Local only' })
+  const text = String(request.input('text') ?? '').trim()
+  if (!text || text.length > 200) return response.badRequest({ error: 'Give 1–200 characters of text' })
+  const [{ geminiSpeech, geminiStyledSpeech }, { LIVEG_VOICES }, { default: env }] = await Promise.all([import('#services/gemini_tts'), import('#services/liveg'), import('#start/env')])
+  const asked = String(request.input('voice') ?? '')
+  const voice = (LIVEG_VOICES as readonly string[]).includes(asked) ? asked : env.get('LIVEG_VOICE') || 'Charon'
+  try {
+    // `style` (unspoken delivery) or inline <tags> go through Gemini's Interactions API; plain words as before.
+    const style = String(request.input('style') ?? '').trim()
+    const wav = style || /<[a-z -]+>/i.test(text) ? await geminiStyledSpeech(text, voice, style || undefined) : await geminiSpeech(text, voice)
+    response.header('Content-Type', 'audio/wav')
+    return response.send(wav)
+  } catch (error) {
+    return response.status(502).send({ error: (error as Error).message })
+  }
+})
+// "Call me when it's done / if anyone needs me" outside a Live call (Fake real-time, Tap, Chat):
+// tools/callback.mjs (the coordinator) arms the same call-back a Live call's "call me back" does.
+// Body: { action: 'arm' | 'cancel' | 'status', hours? }.
+router.post('/local/callback', async ({ request, response }) => {
+  if (!isLocal(request)) return response.forbidden({ error: 'Local only' })
+  const { armCallback, callbackStatus, cancelCallback } = await import('#services/push')
+  const action = String(request.input('action') ?? 'status')
+  if (action === 'arm') {
+    const hours = Math.min(24, Math.max(1, Number(request.input('hours')) || 8))
+    armCallback(hours, 'coordinator')
+  } else if (action === 'cancel') cancelCallback()
+  else if (action !== 'status') return response.badRequest({ error: 'action: arm, cancel or status' })
+  return callbackStatus()
+})
+// Reminders and alarms outside a Live call (Fake real-time, Tap, Chat): tools/reminder.mjs (the
+// coordinator) sets, lists and cancels the same reminders and iPhone alarms as the Live voice.
+// Body: { action: 'set' | 'list' | 'cancel', time?: 'YYYY-MM-DD HH:MM', in_minutes?, text?, number? }.
+router.post('/local/reminders', async ({ request, response }) => {
+  if (!isLocal(request)) return response.forbidden({ error: 'Local only' })
+  const { reminderCommand, remindersEnabled } = await import('#services/reminders')
+  if (!remindersEnabled()) return response.conflict({ ok: false, error: 'Reminders are switched off on this bridge (LIVEG_REMINDERS).' })
+  const r = reminderCommand(request.only(['action', 'time', 'in_minutes', 'text', 'number']))
+  return response.status(r.status).send(r.body)
+})
+// Compact a session by voice: tools/compact.mjs (the coordinator) → the same flow as the robot card.
+router.post('/local/compact', async ({ request, response }) => {
+  if (!isLocal(request)) return response.forbidden({ error: 'Local only' })
+  const name = String(request.input('name') ?? '').trim()
+  if (!/^[\w.-]{1,120}$/.test(name)) return response.badRequest({ error: 'Not a session name' })
+  if (isHidden(name)) return response.conflict({ error: `${name} is hidden in the Underboss app; show it again in the Sessions tab first.` })
+  const r = await startCompact(name, 'voice')
+  return r.ok ? { ok: true, queued: r.queued } : response.conflict({ error: r.error })
+})
+// A plain notification (no call): `{ title, body }`.
+router.post('/local/notify', async ({ request, response }) => {
+  if (!isLocal(request)) return response.forbidden({ error: 'Local only' })
+  const title = String(request.input('title') ?? 'Underboss').slice(0, 120)
+  const body = String(request.input('body') ?? '').slice(0, 500)
+  return { sent: await notify({ title, body, tag: 'blocked' }) }
+})
+
+// Permission prompts answered from the Voice app (bin/permission-hook.mjs, a PermissionRequest
+// hook): the hook hands the prompt over, then checks back until he answers in the app.
+router.post('/local/permission', async ({ request, response }) => {
+  if (!isLocal(request)) return response.forbidden({ error: 'Local only' })
+  const { createAsk } = await import('#services/permissions')
+  const input = request.input('input')
+  if (!input || typeof input !== 'object') return response.badRequest({ error: 'input (the hook input) is required' })
+  const ask = createAsk(input, String(request.input('session') ?? ''), Number(request.input('waitSeconds')) || undefined)
+  return { id: ask.id, expiresAt: ask.expiresAt }
+})
+router.get('/local/permission/:id', async ({ params, request, response }) => {
+  if (!isLocal(request)) return response.forbidden({ error: 'Local only' })
+  const { waitForAnswer } = await import('#services/permissions')
+  const wait = Math.min(30, Math.max(0, Number(request.input('wait') ?? 25))) * 1000
+  const r = await waitForAnswer(String(params.id), wait)
+  return typeof r === 'string' ? { status: r } : { status: 'answered', ...r }
+}).where('id', /^[0-9a-f]{16}$/)
+router.post('/local/permission/:id/cancel', async ({ params, request, response }) => {
+  if (!isLocal(request)) return response.forbidden({ error: 'Local only' })
+  const { finish } = await import('#services/permissions')
+  finish(String(params.id), 'cancelled')
+  return { ok: true }
+}).where('id', /^[0-9a-f]{16}$/)
+
+// Auto mode blocked something (bin/notify-blocked.mjs, the PermissionDenied hook): "Recently denied".
+router.post('/local/denied', async ({ request, response }) => {
+  if (!isLocal(request)) return response.forbidden({ error: 'Local only' })
+  const { recordLiveDenial } = await import('#services/denials')
+  const input = request.input('input')
+  if (input && typeof input === 'object') recordLiveDenial(input)
+  return { ok: true }
+})
+
+// A browser step on his phone (`node bin/phone-browser.mjs open digitalocean.com`): sessions use it
+// for web requests he made by voice. On a Live call it goes over the call; otherwise to the phone
+// running Fake real-time (phone_actions.ts). 409 when neither is open.
+router.post('/local/browser', async ({ request, response }) => {
+  if (!isLocal(request)) return response.forbidden({ error: 'Local only' })
+  const action = String(request.input('action') ?? '')
+  if (!['open', 'read', 'click', 'scroll', 'back', 'close'].includes(action)) return response.badRequest({ error: 'Unknown action' })
+  const { phoneBrowser } = await import('#services/liveg')
+  const pending = phoneBrowser({ action, url: request.input('url'), target: request.input('target'), direction: request.input('direction') })
+  if (!pending) return response.conflict({ error: 'Neither a call nor Fake real-time is running in the Underboss iPhone app, so the phone browser is not reachable.' })
+  return { result: await pending }
+})
+
+// For the Voice page's status (bin/setup-page.mjs): is the coordinator up, and has a phone signed in.
+router.get('/local/status', async ({ request, response }) => {
+  if (!isLocal(request)) return response.forbidden({ error: 'Local only' })
+  const { pairedInfo } = await import('#services/pairing')
+  const { default: coordinator } = await import('#services/coordinator')
+  const c = coordinator.status
+  return { coordinator: { status: c.status, busy: c.busy }, paired: pairedInfo(), origin: env.get('PUBLIC_ORIGIN') ?? '' }
+})
+
+// Directions or a web page on his phone (`node tools/phone.mjs maps <place>` | `link <url> [title]`,
+// the coordinator's tool for Fake real-time, Tap and Chat): over a Live call if one is open,
+// else to the phone running Fake real-time. 409 when neither is open.
+router.post('/local/phone', async ({ request, response }) => {
+  if (!isLocal(request)) return response.forbidden({ error: 'Local only' })
+  const action = String(request.input('action') ?? '')
+  const { phoneOpen } = await import('#services/liveg')
+  const { webUrl } = await import('#services/phone_actions')
+  if (action === 'show') {
+    // "Show me": the latest pictures (from a named session) open full screen on the phone if Voice is in front.
+    const { showPictures } = await import('#services/pictures')
+    const from = String(request.input('from') ?? '').trim().slice(0, 80)
+    const shown = showPictures(from, Number(request.input('index') ?? 1))
+    if (!shown) return response.notFound({ error: from ? `No pictures from ${from} in the recent Chat history.` : 'No pictures in the recent Chat history.' })
+    return { ok: true, ...shown }
+  }
+  let via: 'call' | 'handsfree' | null
+  if (action === 'maps') {
+    const destination = String(request.input('destination') ?? '').trim().slice(0, 200)
+    if (!destination) return response.badRequest({ error: 'Say where to.' })
+    via = phoneOpen({ action: 'maps', destination })
+  } else if (action === 'link') {
+    const url = webUrl(request.input('url'))
+    if (!url) return response.badRequest({ error: 'That is not a full web address (https://…). Never guess one.' })
+    via = phoneOpen({ action: 'link', url, title: String(request.input('title') ?? '').trim().slice(0, 80) })
+  } else return response.badRequest({ error: 'Unknown action' })
+  if (!via) return response.conflict({ error: 'Neither a call nor Fake real-time is running in the Underboss iPhone app, so nothing can open on his phone.' })
+  return { ok: true, via }
+})
+
+// Universal links: lets iOS open https://<bridge>/pair#<code> (the pairing QR code) straight in
+// the Voice app instead of Safari. Served by every bridge, so friends' addresses work too. The
+// test bridge for the "Voice Dev" app names that app instead (APNS_TOPIC=com.uniqarn.voice.dev), so
+// its QR codes never open (and re-pair) the real app.
+const appId = () =>
+  `${env.get('APNS_TEAM_ID') || 'UGD2KR8J45'}.${env.get('APNS_TOPIC') || 'com.uniqarn.voice'}`
+router.get('/.well-known/apple-app-site-association', ({ response }) => {
+  response.header('Content-Type', 'application/json')
+  return { applinks: { details: [{ appIDs: [appId()], components: [{ '/': '/pair*' }] }] } }
+})
+// The link scheme of the app this bridge pairs with, for the web sign-in page's "open in the app"
+// link (web/src/Login.tsx): voice:// normally, voicedev:// on the Voice Dev test bridge.
+router.get('/api/app-link', () => ({ scheme: env.get('APP_SCHEME') || 'voice' }))
+
+// The phone app's web build (bin/build-mobile-web.sh) lives in ./public/app. Its files are served
+// as static files; any other /app/ path is one of its screens, so it gets the app's page.
+router.get('/app', ({ response }) => response.redirect('/app/'))
+router.get('/app/*', async ({ response }) => {
+  const index = app.publicPath('app/index.html')
+  if (!fs.existsSync(index)) return response.notFound('The phone app is not built for the web yet. Run bin/build-mobile-web.sh.')
+  response.header('Cache-Control', 'no-cache')
+  return response.download(index)
+})
+
+// The React app is built into ./public by the web project; every other path serves it.
+router.get('*', async ({ response }) => {
+  const index = app.publicPath('index.html')
+  if (!fs.existsSync(index)) {
+    return response.notFound('The web app is not built yet. Run `npm run build` in ../web.')
+  }
+  response.header('Cache-Control', 'no-cache')
+  return response.download(index)
+})

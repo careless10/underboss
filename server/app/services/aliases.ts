@@ -1,0 +1,49 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { projectRoot } from '#services/paths'
+
+/**
+ * Session aliases from the Sessions tab: short spoken names for a session ("secretary" →
+ * menawer-secretary, "discord" → menawer-discord). Same file the coordinator's
+ * `tools/aliases.mjs` reads and writes, so it is read fresh on every request (storage/ is
+ * gitignored).
+ */
+export interface Alias {
+  alias: string
+  session: string
+  updatedAt: number
+}
+
+const file = () => process.env.ALIASES_FILE || path.join(projectRoot(), 'storage', 'aliases.json')
+const clean = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase()
+
+export function listAliases(): Alias[] {
+  try {
+    const aliases = JSON.parse(fs.readFileSync(file(), 'utf8')) as Alias[]
+    return aliases.sort((a, b) => a.alias.localeCompare(b.alias))
+  } catch {
+    return []
+  }
+}
+
+function write(aliases: Alias[]) {
+  fs.mkdirSync(path.dirname(file()), { recursive: true })
+  const tmp = `${file()}.${process.pid}.tmp`
+  fs.writeFileSync(tmp, JSON.stringify(aliases, null, 2), { mode: 0o600 })
+  fs.renameSync(tmp, file())
+}
+
+/** Create or repoint an alias. An alias names exactly one session. */
+export function saveAlias(alias: string, session: string): Alias {
+  alias = clean(alias).slice(0, 60)
+  session = session.trim().slice(0, 120)
+  if (!alias || !session) throw new Error('An alias needs a name and a session')
+  if (clean(session) === alias) throw new Error('That alias is the session\'s own name')
+  const saved: Alias = { alias, session, updatedAt: Date.now() }
+  write([...listAliases().filter((a) => a.alias !== alias), saved])
+  return saved
+}
+
+export function deleteAlias(alias: string) {
+  write(listAliases().filter((a) => a.alias !== clean(alias)))
+}
