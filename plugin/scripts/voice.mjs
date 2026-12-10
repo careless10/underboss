@@ -5,7 +5,8 @@
 //
 //   install [--source <folder>]   copy the bridge into ~/.voice/bridge, build it, get cloudflared and
 //                                 Claude Code's command, then open the Underboss page (invite, key, QR)
-//   page [--open]                 start the Underboss page (setup until done, then status and pairing)
+//   page [--open] [--code CODE]   start the Underboss page (setup until done, then status and pairing);
+//                                 --code (also on install) fills in the underbossai.com invite code
 //   start                         start the bridge as a background service (the page does this)
 //   ensure                        restart the services if they aren't loaded (SessionStart hook)
 //   status                        is everything running?
@@ -312,8 +313,11 @@ async function page({ open = flag('--open') } = {}) {
     child.unref()
     if (!(await waitFor(pageUp, 10))) fail(`The Underboss page didn't start. Its log: ${path.join(LOGS, 'page.log')}`)
   }
-  ok(`Underboss page: ${PAGE_URL}`)
-  if (open && MAC && !process.env.VOICE_NO_OPEN) spawnSync('open', [PAGE_URL], { stdio: 'ignore' })
+  // `--code K7P-4QX` (from /underboss:setup CODE): the page fills it in and connects by itself.
+  const code = arg('--code')?.trim()
+  const url = code && /^[A-Za-z0-9-]{6,12}$/.test(code) ? `${PAGE_URL}/?code=${encodeURIComponent(code)}` : PAGE_URL
+  ok(`Underboss page: ${url}`)
+  if (open && MAC && !process.env.VOICE_NO_OPEN) spawnSync('open', [url], { stdio: 'ignore' })
 }
 
 // ---------------------------------------------------------------------------------------------

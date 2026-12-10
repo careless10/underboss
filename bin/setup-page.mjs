@@ -140,7 +140,7 @@ const server = http.createServer(async (req, res) => {
   const host = req.headers.host ?? ''
   if (host !== `127.0.0.1:${PORT}` && host !== `localhost:${PORT}`) return send(403, { error: 'Local only' })
 
-  if (req.method === 'GET' && req.url === '/') return send(200, PAGE, 'text/html; charset=utf-8')
+  if (req.method === 'GET' && (req.url === '/' || req.url.startsWith('/?'))) return send(200, PAGE, 'text/html; charset=utf-8')
   if (req.method === 'GET' && req.url === '/api/status') return send(200, await status())
   if (req.method !== 'POST' || req.headers['x-voice-setup'] !== '1') return send(404, { error: 'Not found' })
 
@@ -221,8 +221,8 @@ code{font:600 18px ui-monospace,Menlo,Consolas,monospace;letter-spacing:.03em}.c
 <h1>Set up Underboss</h1><p class="sub">A few steps. Your codes and key stay on this computer.</p>
 
 <section class="step" id="s1"><div class="head"><div class="num">1</div><h2>Invite code</h2><span class="state"></span></div>
-<div class="body"><p>Paste the invite code you were sent (it starts with <b>vbinv1.</b>).</p>
-<input id="invite" type="password" autocomplete="off" placeholder="vbinv1.…"><button id="b1">Connect</button><div class="err" id="e1"></div></div></section>
+<div class="body"><p>Type the invite code from your invite page (it looks like <b>K7P-4QX</b>).</p>
+<input id="invite" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="K7P-4QX"><button id="b1">Connect</button><div class="err" id="e1"></div></div></section>
 
 <section class="step" id="s2"><div class="head"><div class="num">2</div><h2>Gemini key</h2><span class="state"></span></div>
 <div class="body"><p>Open <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>, click <b>Create API key</b>, copy it and paste it here. It's checked with Google, then saved only on this computer.</p>
@@ -287,5 +287,9 @@ $('bstart').onclick=()=>step('bstart','e3',async()=>{await post('/api/start')});
 $('b3').onclick=()=>newCode('qr','code','pair','e3');
 $('bpair').onclick=()=>newCode('qr2','code2','pair2','e4');
 setInterval(()=>{if(!pair)return;const s=Math.max(0,Math.round((pair.expiresAt-Date.now())/1000));const t=s?'Works once · expires in '+Math.floor(s/60)+':'+String(s%60).padStart(2,'0'):'Expired. Tap New code.';$('left').textContent=t;$('left2').textContent=t},1000);
-refresh();setInterval(refresh,3000);
+// /underboss:setup CODE opens this page with ?code=: fill it in and connect once by itself.
+const given=new URLSearchParams(location.search).get('code');let autoTried=false;
+if(given)$('invite').value=given;
+async function autoConnect(){await refresh();if(given&&!autoTried&&!$('s1').classList.contains('done')){autoTried=true;$('b1').click()}}
+autoConnect();setInterval(refresh,3000);
 </script></body></html>`

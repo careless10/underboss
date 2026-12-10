@@ -57,15 +57,81 @@ if (!cloudflared && !dryRun) {
 }
 
 const code = await askHidden('Invite code (hidden): ')
+
+// An Underboss invite code from underbossai.com (K7P-4QX, or its /go/ or /i/ link; 2026-12-11): redeem it for this
+// computer, keep the account's token (readable by this user only), and ask the server for this computer's own
+// address, <name>.underbossai.com, a Cloudflare tunnel to the port the bridge will use. Then it's an invite like any.
+const UB_URL = (process.env.UNDERBOSS_URL || 'https://underbossai.com').replace(/\/+$/, '')
+const CODE = '[23456789ABCDEFGHJKMNPQRSTVWXYZ]'
+const short = code.match(new RegExp(`(?:^|/(?:go|i)/)(${CODE}{3})-?(${CODE}{3})/?$`, 'i'))
+const fromUnderboss = async (raw) => {
+  const home = process.env.VOICE_HOME || path.join(root, 'storage')
+  fs.mkdirSync(home, { recursive: true })
+  const secretFile = (name) => path.join(home, name)
+  const idFile = secretFile('install-id')
+  if (!fs.existsSync(idFile)) fs.writeFileSync(idFile, (await import('node:crypto')).randomBytes(16).toString('hex'), { mode: 0o600 })
+  const installId = fs.readFileSync(idFile, 'utf8').trim()
+  const call = async (p, body, token) => {
+    const res = await fetch(UB_URL + p, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify(body),
+    }).catch(() => null)
+    if (!res) throw new Error(`Couldn't reach ${UB_URL}. Check the internet connection and try again.`)
+    return { status: res.status, body: await res.json().catch(() => ({})) }
+  }
+  const tokenFile = secretFile('underboss.token')
+  const r = await call('/api/redeem', { code: raw.toUpperCase(), installId, computer: process.platform === 'win32' ? 'windows' : 'mac' })
+  let token = r.body.token
+  if (!token && r.body.error === 'used' && fs.existsSync(tokenFile)) token = fs.readFileSync(tokenFile, 'utf8').trim() // this computer used it before
+  if (!token) {
+    const why = {
+      unknown: "That code isn't known. Check it on your invite page (it looks like K7P-4QX).",
+      used: 'That invite was already used. Ask for a new one.',
+      expired: 'That invite has expired. Ask for a new one.',
+      revoked: 'That invite was cancelled. Ask for a new one.',
+      inviter_inactive: "The person who invited you can't invite anyone right now.",
+      too_many_tries: 'Too many tries from this network. Wait ten minutes and try again.',
+    }[r.body.error]
+    throw new Error(why ?? `The invite didn't work (${r.status}).`)
+  }
+  fs.writeFileSync(tokenFile, token, { mode: 0o600 })
+  fs.chmodSync(tokenFile, 0o600)
+
+  // The bridge's port: the one it already has, else the first free one from 3333.
+  const envFile = path.join(root, 'server', '.env')
+  const had = fs.existsSync(envFile) ? fs.readFileSync(envFile, 'utf8').match(/^PORT=(\d+)/m)?.[1] : null
+  const net = await import('node:net')
+  const free = (p) => new Promise((ok) => { const s = net.createServer().once('error', () => ok(false)).listen(p, '127.0.0.1', () => s.close(() => ok(true))) })
+  let port = had ? Number(had) : null
+  for (let p = 3333; !port && p < 3400; p++) if (await free(p)) port = p
+  if (!port) throw new Error('No free port between 3333 and 3399 on this computer.')
+
+  const a = await call('/api/me/address', { port }, token)
+  if (!a.body.tunnelToken) throw new Error(a.status === 503 ? "Underboss can't make addresses right now. Try again later." : "Making this computer's address failed. Try again in a minute.")
+  return { o: a.body.origin, t: a.body.tunnelToken, p: port }
+}
+
 let invite
+if (short && dryRun) invite = { o: 'https://practice.underbossai.com', t: 'practice-'.repeat(8), p: 3333 } // never uses up a real invite
+else if (short) {
+  try {
+    invite = await fromUnderboss(short[1] + short[2])
+  } catch (e) {
+    console.error(e.message)
+    process.exit(1)
+  }
+}
 try {
-  if (!code.startsWith('vbinv1.')) throw new Error()
-  invite = JSON.parse(Buffer.from(code.slice('vbinv1.'.length), 'base64url').toString('utf8'))
+  if (!invite) {
+    if (!code.startsWith('vbinv1.')) throw new Error()
+    invite = JSON.parse(Buffer.from(code.slice('vbinv1.'.length), 'base64url').toString('utf8'))
+  }
   if (!/^https:\/\/[^/\s]+$/.test(invite.o) || typeof invite.t !== 'string' || invite.t.length < 50) throw new Error()
   if (invite.p !== undefined && !(Number.isInteger(invite.p) && invite.p > 1023 && invite.p < 65536)) throw new Error()
   if (invite.a !== undefined && invite.a !== 'dev') throw new Error()
 } catch {
-  console.error("That isn't a Voice invite code. Copy the whole code again (it starts with vbinv1.)")
+  console.error(short ? "The address Underboss sent back didn't look right. Try again in a minute." : "That isn't an Underboss invite code. It looks like K7P-4QX (from your invite page).")
   process.exit(1)
 }
 
