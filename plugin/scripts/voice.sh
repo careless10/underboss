@@ -55,7 +55,8 @@ here="$(cd "$(dirname "$0")" && pwd)"
 # Claude Code refreshes the plugin). So "try again" or "update Underboss" always gets the latest fixes (2026-12-11:
 # a retry on Menawer's PC re-ran the old copy). If the fetch fails (offline), the clone runs only when this script is
 # the clone itself; otherwise this copy carries on.
-src="$(cd "$VOICE_HOME/src" 2>/dev/null && pwd)"
+# (|| true: without that clone, e.g. a setup from the plugin itself, `set -e` ended the script here without a word.)
+src="$(cd "$VOICE_HOME/src" 2>/dev/null && pwd || true)"
 if { [ "$1" = install ] || [ "$1" = update ]; } && [ -z "$UB_SELF_UPDATED" ] && [ -n "$src" ] && [ -d "$src/.git" ] && [ -f "$src/plugin/scripts/voice.sh" ]; then
   echo "› Getting the newest Underboss…"
   fetched=

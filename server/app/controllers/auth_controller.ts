@@ -38,7 +38,7 @@ export default class AuthController {
     const code = String(request.input('code') ?? '')
     if (!hasPendingPairing()) {
       recordFailure(ip)
-      return response.unauthorized({ error: 'No sign-in code is waiting. On your computer, ask Claude: "Show my Underboss code." Then scan or type it.' })
+      return response.unauthorized({ error: 'No sign-in code is waiting on that computer. On your own computer, ask Claude: "Show my Underboss code", then scan or type the one it shows. Still not working? Update the app from underbossai.com/app.' })
     }
     if (!redeemPairing(code)) {
       recordFailure(ip)

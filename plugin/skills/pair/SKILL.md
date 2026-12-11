@@ -8,7 +8,7 @@ description: Sign a phone in to Underboss (a new phone, a reinstalled app, or th
 Run with Bash:
 
 ```
-sh "${CLAUDE_PLUGIN_ROOT}/scripts/voice.sh" page --open
+sh "${CLAUDE_PLUGIN_ROOT}/scripts/voice.sh" page --open --pair
 ```
 
-Then tell them: on the Underboss page (http://127.0.0.1:4777, or the desktop app's Browser pane, Cmd+Shift+B on a Mac) click **Connect another phone**, scan the QR code with the phone's camera and tap **Open in Underboss**. The code works once, for 10 minutes. Never show or repeat the code in this chat.
+Then tell them: the Underboss page is open in the browser (http://127.0.0.1:4777/?pair=1) with a QR code and a 5-letter code. On the phone, open the Underboss app and tap **Scan QR code**, or type the 5 letters. The code works once and stays valid while that page is open. Never show or repeat the code in this chat.

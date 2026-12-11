@@ -20,6 +20,7 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { hidePhoneCode, showPhoneCode } from './phone-code.mjs'
 import { bridgeUrl } from './port.mjs'
 
 const bin = path.dirname(fileURLToPath(import.meta.url))
@@ -208,6 +209,101 @@ function runManagerStart() {
 
 const lastLine = (s) => s.split('\n').filter(Boolean).pop() ?? ''
 
+// The sign-in code on screen. It stays valid for as long as the page is open (2026-12-12, Menawer: "codes don't expire
+// while someone is still setting up"; a friend's ran out while he installed the app). An open page asks for it every few
+// seconds; each time with less than CODE_LEFT to go, the bridge's storage/pairing.json gets another CODE_MS and
+// underbossai.com is told again. With the page closed it runs out by itself. It still works once, and five wrong tries
+// still delete it: then, and after CODE_MAX, the page gets a new one by itself.
+const CODE_MS = 15 * 60_000
+const CODE_LEFT = 13 * 60_000
+const CODE_MAX = 2 * 3_600_000
+const pairingFile = path.join(root, 'storage', 'pairing.json')
+let shown = null // { code, origin, svg, lookup, expiresAt, hash, madeAt, toldAt }
+let making = null
+const readPairing = () => {
+  try {
+    return JSON.parse(fs.readFileSync(pairingFile, 'utf8'))
+  } catch {
+    return null
+  }
+}
+const lastPairedAt = () => {
+  try {
+    return Number(JSON.parse(fs.readFileSync(path.join(root, 'storage', 'paired.json'), 'utf8')).lastAt) || 0
+  } catch {
+    return 0
+  }
+}
+function makeCode() {
+  making ??= (async () => {
+    const madeAt = Date.now()
+    const r = await run('pair.mjs', ['--json'])
+    if (!r.ok) throw new Error(lastLine(r.err) || 'Could not make a pairing code.')
+    shown = { ...JSON.parse(r.out), hash: readPairing()?.hash, madeAt, toldAt: madeAt }
+    return shown
+  })().finally(() => (making = null))
+  return making
+}
+// Longer life for the waiting code, written into the file only while it exists ('r+'): a code used this very moment
+// (the bridge deletes the file) can't come back.
+function extendCode(p) {
+  const expiresAt = Date.now() + CODE_MS
+  let fd
+  try {
+    fd = fs.openSync(pairingFile, 'r+')
+    const text = JSON.stringify({ ...p, expiresAt })
+    fs.writeSync(fd, text, 0)
+    fs.ftruncateSync(fd, Buffer.byteLength(text))
+    shown.expiresAt = expiresAt
+  } catch {
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd)
+  }
+}
+const codeView = (state = 'waiting') => ({ state, code: shown.code, origin: shown.origin, svg: shown.svg, lookup: shown.lookup, expiresAt: shown.expiresAt })
+/** What the open page shows now. 'used' = a phone signed in with it; 'replaced' = another code was made elsewhere. */
+async function currentCode() {
+  if (making) await making
+  if (!shown) {
+    await makeCode()
+    return codeView()
+  }
+  const p = readPairing()
+  if (!p) {
+    await new Promise((r) => setTimeout(r, 300)) // the bridge deletes the code just before it notes the sign-in
+    if (making) return await making, codeView()
+    if (!shown) return currentCode()
+    if (lastPairedAt() >= shown.madeAt) {
+      const view = codeView('used')
+      shown = null
+      void hidePhoneCode(root)
+      return view
+    }
+    await makeCode() // five wrong tries deleted it
+    return codeView()
+  }
+  if (p.hash !== shown.hash) {
+    if (p.expiresAt > Date.now()) return codeView('replaced')
+    await makeCode()
+    return codeView()
+  }
+  if (Date.now() - shown.madeAt > CODE_MAX) {
+    await makeCode()
+    return codeView()
+  }
+  if (p.expiresAt - Date.now() < CODE_LEFT) extendCode(p)
+  // Every 4 minutes, or every 20 s while underbossai.com didn't answer, without holding up the page.
+  if (p.short && Date.now() - shown.toldAt > (shown.lookup ? 240_000 : 20_000)) {
+    const now = shown
+    now.toldAt = Date.now()
+    showPhoneCode(root, now.code).then((r) => {
+      if (r === 'taken' && shown === now) void makeCode().catch(() => {}) // ours had lapsed there and the letters are someone else's
+      else now.lookup = r === 'ok'
+    })
+  }
+  return codeView()
+}
+
 const server = http.createServer(async (req, res) => {
   const send = (code, body, type = 'application/json') => {
     res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Frame-Options': 'SAMEORIGIN' })
@@ -218,6 +314,13 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === 'GET' && (req.url === '/' || req.url.startsWith('/?'))) return send(200, PAGE, 'text/html; charset=utf-8')
   if (req.method === 'GET' && req.url === '/api/status') return send(200, await status())
+  if (req.method === 'GET' && req.url === '/api/pair') {
+    try {
+      return send(200, await currentCode())
+    } catch (e) {
+      return send(400, { error: e.message })
+    }
+  }
   if (req.method !== 'POST' || req.headers['x-voice-setup'] !== '1') return send(404, { error: 'Not found' })
 
   let body = ''
@@ -263,9 +366,13 @@ const server = http.createServer(async (req, res) => {
     return send(202, { ok: true })
   }
   if (req.url === '/api/pair') {
-    const r = await run('pair.mjs', ['--json'])
-    if (!r.ok) return send(400, { error: lastLine(r.err) || 'Could not make a pairing code.' })
-    return send(200, JSON.parse(r.out))
+    // "New code": the one on screen stops working. (Showing the page again, or in a second tab, keeps the same one.)
+    try {
+      await makeCode()
+      return send(200, codeView())
+    } catch (e) {
+      return send(400, { error: e.message })
+    }
   }
   send(404, { error: 'Not found' })
 })
@@ -370,7 +477,7 @@ code{font:600 20px ui-monospace,Menlo,Consolas,monospace;letter-spacing:.04em;co
 <path d="M330 96h22v22h-22zM388 96h22v22h-22zM330 154h22v22h-22zM364 104h10v10h-10zM366 132h12v12h-12zM392 140h10v10h-10zM360 160h10v16h-10zM384 164h18v10h-18z" fill="#111"/>
 <rect x="335" y="204" width="70" height="7" rx="3.5" fill="#2a2a31"/><text x="370" y="232" text-anchor="middle" font-size="10" fill="#8d8a84">this page</text>
 </svg></figure>
-<div class="qr" id="qr"></div><p class="center">Or type this code in the app, with the computer name <b class="cname"></b>:</p>
+<div class="qr" id="qr"></div><p class="center">Or type this code in the app<span class="withname">, with the computer name <b class="cname"></b></span>:</p>
 <p class="center"><code id="code"></code></p><p class="center" id="left"></p><button id="b3" class="quiet">New code</button></div><div class="err" id="e3"></div></div></section>
 </div>
 
@@ -378,13 +485,13 @@ code{font:600 20px ui-monospace,Menlo,Consolas,monospace;letter-spacing:.04em;co
 <h1 id="dtitle">Underboss</h1><p class="sub" id="where"></p>
 <section class="step"><div class="big"><div class="dot" id="overall"></div><h2 id="headline"></h2></div>
 <div id="rows"></div><button id="bpair" class="quiet">Connect another phone</button>
-<div id="pair2" hidden><div class="qr" id="qr2"></div><p class="center">Scan with the Underboss app, or type <code id="code2"></code> in it, with the computer name <b class="cname"></b>.</p><p class="center" id="left2"></p></div>
+<div id="pair2" hidden><div class="qr" id="qr2"></div><p class="center">On the phone, open the <b>Underboss</b> app and tap <b>Scan QR code</b>. Or type this code in it<span class="withname">, with the computer name <b class="cname"></b></span>:</p><p class="center"><code id="code2"></code></p><p class="center" id="left2"></p><button id="b4" class="quiet">New code</button></div><p class="center" id="joined" hidden><b>Your phone is connected.</b></p>
 <div class="err" id="e4"></div></section>
 <section class="step" id="folderbox"><p><b>Optional:</b> want Claude to make pictures or documents you can open on your phone? Start that chat here.</p>
 <a class="btn quiet" id="fopen" href="#">Start a chat for that</a><p class="center" id="fnote">If Claude asks <b>"Trust this workspace?"</b>, click Yes.</p></section>
 </div>
 </main><script>
-const $=(id)=>document.getElementById(id);let st={},pair=null,shownAt=0,autoStarted=false;
+const $=(id)=>document.getElementById(id);let st={},pair=null,box='',wantPair=false,autoStarted=false;
 const params=new URLSearchParams(location.search),previewDash=params.has('dash');
 const skipped=()=>{try{return localStorage.getItem('ub.skipClaude')==='1'}catch(e){return false}};
 const post=(url,body)=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json','X-Voice-Setup':'1'},body:JSON.stringify(body||{})}).then(async r=>{const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||'Something went wrong.');return j});
@@ -392,8 +499,21 @@ function mark(id,state,text){const s=$(id);for(const c of ['done','open','locked
 const ago=(t)=>{const m=Math.round((Date.now()-t)/60000);return m<1?'just now':m<60?m+' min ago':m<1440?Math.round(m/60)+' h ago':Math.round(m/1440)+' days ago'};
 const esc=(s)=>String(s).replace(/[&<>"]/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
 function row(state,title,detail,extra){return '<div class="row"><div class="dot '+state+'"></div><div><b>'+title+'</b><span>'+detail+'</span>'+(extra||'')+'</div></div>'}
-function showCode(p,qr,code,box){pair=p;$(qr).innerHTML=p.svg;$(code).textContent=p.code;$(box).hidden=false;if(box==='pair')$('wait').hidden=true;shownAt=Date.now()}
-async function newCode(qr,code,box,err){try{showCode(await post('/api/pair'),qr,code,box);$(err).textContent='';const n=(st.origin||'').replace('https://','').replace('.underbossai.com','');document.querySelectorAll('.cname').forEach(e=>e.textContent=n)}catch(e){$(err).textContent=e.message}}
+// The code on screen, box 'pair' (first phone) or 'pair2' (another one). Asked again every few seconds: that keeps it valid.
+const IDS={pair:['qr','code','left','e3'],pair2:['qr2','code2','left2','e4']};
+function showCode(p){const [qr,code,left]=IDS[box];
+  if(!pair||pair.code!==p.code){$(qr).innerHTML=p.svg;$(code).textContent=p.code}
+  pair=p;$(box).hidden=false;$('joined').hidden=true;if(box==='pair')$('wait').hidden=true;
+  const n=(p.origin||'').replace('https://','').replace('.underbossai.com','');
+  document.querySelectorAll('.cname').forEach(e=>e.textContent=n);document.querySelectorAll('.withname').forEach(e=>e.hidden=!!p.lookup);
+  $(left).textContent=p.state==='replaced'?'A newer code was made for this computer. Tap New code to use this page.':'Works once. Stays valid while this page is open.'}
+let asking=false;
+async function code(which,fresh){if(asking)return;asking=true;box=which;
+  try{const p=fresh?await post('/api/pair'):await fetch('/api/pair').then(async r=>{const j=await r.json();if(!r.ok)throw new Error(j.error);return j});
+    if(p.state==='used'){$(box).hidden=true;$('joined').hidden=false;pair=null;wantPair=false;box=''}
+    else{showCode(p);$(IDS[box][3]).textContent=''}}
+  catch(e){if(box)$(IDS[box][3]).textContent=e.message&&!/fetch/i.test(e.message)?e.message:'Underboss on this computer isn’t answering. Trying again…'}
+  finally{asking=false}}
 // One-tap Copy for anything the person gives Claude (Menawer, 2026-12-12: never "type this").
 document.addEventListener('click',e=>{const b=e.target.closest('[data-copy]');if(!b)return;navigator.clipboard.writeText(b.dataset.copy).then(()=>{b.textContent='Copied';setTimeout(()=>b.textContent='Copy',2000)},()=>{})});
 const say=(t)=>'tell Claude: <b>“'+esc(t)+'”</b> <button class="quiet" data-copy="'+esc(t)+'">Copy</button>';
@@ -422,9 +542,11 @@ async function refresh(){
   if(st.practice&&previewDash){st.remote=true;st.coordinator='ready';st.paired={count:1,lastAt:Date.now()-60000};st.claude={found:true,signedIn:true};st.origin=st.origin||'https://sara.underbossai.com';$('setup').hidden=true;$('dash').hidden=false;dash();return}
   const paired=st.paired&&st.paired.count>0;
   if(st.bridge&&paired&&!st.practice){
-    // A phone signed in with the code on screen: switch to the status view.
-    if(pair&&st.paired.lastAt>=shownAt-2000){pair=null;$('pair').hidden=true;$('pair2').hidden=true}
-    if(!pair||$('dash').hidden===false){$('setup').hidden=true;$('dash').hidden=false;dash();return}
+    // A phone signed in with the code on screen: switch to the status view (code() clears it once it's used).
+    if(pair&&box==='pair')await code('pair');
+    if(!pair||$('dash').hidden===false){$('setup').hidden=true;$('dash').hidden=false;dash();
+      // ?pair=1 ("Show my Underboss code"): a code is there at once, nothing to click.
+      if(wantPair||pair)await code('pair2');return}
   }
   const cl=st.claude||{},ready=st.invite&&st.gemini,claudeOk=cl.signedIn||skipped();
   const now=!st.invite?1:!st.gemini?2:!claudeOk?3:4;
@@ -438,7 +560,7 @@ async function refresh(){
   $('wait').hidden=!ready||(st.bridge&&!!pair);$('bstart').hidden=!(ready&&!st.bridge&&st.startError);
   $('wait').textContent=st.bridge?'Making your sign-in code…':st.startError?st.startError:st.managed?'Starting Underboss on this computer… (about a minute)':'Starting Underboss on this computer… (Claude is doing this in the chat.)';
   if(ready&&!st.bridge&&st.managed&&st.service===false&&!st.starting&&!st.startError&&!autoStarted){autoStarted=true;post('/api/start').catch(e=>{$('e3').textContent=e.message})}
-  if(now===4&&st.bridge&&!pair)newCode('qr','code','pair','e3');
+  if(now===4&&st.bridge)await code('pair');
 }
 async function step(btn,err,fn){$(err).textContent='';$(btn).disabled=true;try{await fn();await refresh()}catch(e){$(err).textContent=e.message}finally{$(btn).disabled=false}}
 $('b1').onclick=()=>step('b1','e1',async()=>{await post('/api/invite',{code:$('invite').value});$('invite').value=''});
@@ -446,9 +568,10 @@ $('b2').onclick=()=>step('b2','e2',async()=>{await post('/api/gemini',{key:$('ke
 $('blogin1').onclick=()=>claudeLogin($('blogin1'),'e5');
 $('bskip').onclick=()=>{try{localStorage.setItem('ub.skipClaude','1')}catch(e){}refresh()};
 $('bstart').onclick=()=>step('bstart','e3',async()=>{await post('/api/start')});
-$('b3').onclick=()=>newCode('qr','code','pair','e3');
-$('bpair').onclick=()=>newCode('qr2','code2','pair2','e4');
-setInterval(()=>{if(!pair)return;const s=Math.max(0,Math.round((pair.expiresAt-Date.now())/1000));const t=s?'Works once · expires in '+Math.floor(s/60)+':'+String(s%60).padStart(2,'0'):'Expired. Tap New code.';$('left').textContent=t;$('left2').textContent=t},1000);
+$('b3').onclick=()=>code('pair',true);
+$('b4').onclick=()=>code('pair2',true);
+$('bpair').onclick=()=>{wantPair=true;code('pair2')};
+if(params.has('pair'))wantPair=true;
 // The setup opens this page with ?code=: fill it in and connect once by itself.
 const given=params.get('code');let autoTried=false;
 if(given)$('invite').value=given;

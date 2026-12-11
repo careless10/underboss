@@ -594,7 +594,8 @@ async function page({ open = flag('--open') } = {}) {
   }
   // `--code K7P-4QX` (from /underboss:setup CODE): the page fills it in and connects by itself.
   const code = option('--code')?.trim()
-  const url = code && /^[A-Za-z0-9-]{6,12}$/.test(code) ? `${PAGE_URL}/?code=${encodeURIComponent(code)}` : PAGE_URL
+  // `--pair` (from /underboss:pair): a sign-in code for a phone is on the page at once, nothing to click.
+  const url = code && /^[A-Za-z0-9-]{6,12}$/.test(code) ? `${PAGE_URL}/?code=${encodeURIComponent(code)}` : flag('--pair') ? `${PAGE_URL}/?pair=1` : PAGE_URL
   ok(`Underboss page: ${url}`)
   if (open && !process.env.VOICE_NO_OPEN) {
     if (MAC) spawnSync('open', [url], { stdio: 'ignore' })
