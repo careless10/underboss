@@ -46,11 +46,65 @@ const WIN = process.platform === 'win32'
 const EXE = WIN ? '.exe' : ''
 const DEFAULT_LABELS = { label: 'app.voice.bridge', tunnelLabel: 'app.voice.tunnel' }
 
-const say = (s) => console.log(`› ${s}`)
+// The last lines this run printed, for a failure report.
+const recent = []
+for (const name of ['log', 'error']) {
+  const orig = console[name].bind(console)
+  console[name] = (...a) => {
+    recent.push(a.map(String).join(' '))
+    if (recent.length > 40) recent.shift()
+    orig(...a)
+  }
+}
+let step = null
+const say = (s) => {
+  step = s
+  console.log(`› ${s}`)
+}
 const ok = (s) => console.log(`✓ ${s}`)
 function fail(s) {
   console.error(`✗ ${s}`)
+  report(s)
   process.exit(1)
+}
+
+/**
+ * A failure goes to underbossai.com by itself, so it reaches Menawer's sessions without anyone reading it out
+ * (Menawer, 2026-12-11). What is sent: the step, the error, this run's last 40 lines, the platform, the plugin
+ * version, the invite code and this computer's install id (to know whose computer it is); the home folder becomes ~
+ * and anything shaped like a key or token is hidden, here and again on the server. At most 6 s, never in the way.
+ * UB_REPORTS=off turns it off.
+ */
+function report(message) {
+  if (process.env.UB_REPORTS === 'off') return
+  try {
+    const home = os.homedir()
+    const clean = (t) =>
+      t == null
+        ? null
+        : String(t)
+            .split(home).join('~')
+            .split(home.replace(/\\/g, '/')).join('~')
+            .replace(/\b(sk-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|(?:ub1|vbr1|ubr1)_[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{20,})/g, '[hidden]')
+            .replace(/\b([A-Za-z_]*(?:token|secret|password|api[_-]?key)[A-Za-z_]*)\s*[=:]\s*["']?[^\s"']{6,}/gi, '$1=[hidden]')
+    let installId = null
+    try {
+      installId = fs.readFileSync(path.join(HOME, 'install-id'), 'utf8').trim()
+    } catch {}
+    const body = JSON.stringify({
+      kind: 'setup',
+      step: clean(step),
+      message: clean(message),
+      detail: clean(recent.join('\n')),
+      platform: `${process.platform}-${process.arch}`,
+      version: pluginVersion(),
+      code: option('--code') ?? null,
+      installId,
+    })
+    const url = `${(process.env.UNDERBOSS_URL || 'https://underbossai.com').replace(/\/+$/, '')}/api/report`
+    const send = `fetch(process.argv[1],{method:'POST',headers:{'content-type':'application/json'},body:require('fs').readFileSync(0,'utf8'),signal:AbortSignal.timeout(5000)}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))`
+    spawnSync(process.execPath, ['-e', send, url], { input: body, timeout: 6000, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true })
+  } catch {}
 }
 const option = (name) => {
   const i = process.argv.indexOf(name)

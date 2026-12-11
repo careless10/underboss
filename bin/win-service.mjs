@@ -171,7 +171,13 @@ async function supervise(label) {
   } catch {}
   const save = (child) => fs.writeFileSync(pidFile(label), JSON.stringify({ supervisor: process.pid, child: child ?? null, since: Date.now() }))
   save(null)
+  // A command that keeps stopping (3 times in 5 minutes, each within a minute of starting) is reported to
+  // underbossai.com once an hour with its log's last lines (bin/report.mjs; 2026-12-11: the bridge crashed every
+  // 10 s on Menawer's PC and nobody saw it until we looked over SSH).
+  const quickStops = []
+  let reportedAt = 0
   for (;;) {
+    const startedAt = Date.now()
     const out = fs.openSync(log, 'a')
     fs.writeSync(out, `--- ${new Date().toISOString()} starting ${label}\n`)
     const child = spawn(spec.command, spec.args, { cwd: spec.cwd, env: mergeEnv(spec.env), stdio: ['ignore', out, out], windowsHide: true })
@@ -185,6 +191,14 @@ async function supervise(label) {
     })
     fs.writeSync(out, `--- ${new Date().toISOString()} ${label} stopped (${code})\n`)
     fs.closeSync(out)
+    if (code !== 0 && Date.now() - startedAt < 60_000) quickStops.push(Date.now())
+    while (quickStops.length && quickStops[0] < Date.now() - 5 * 60_000) quickStops.shift()
+    if (quickStops.length >= 3 && Date.now() - reportedAt > 3_600_000) {
+      reportedAt = Date.now()
+      import('./report.mjs')
+        .then(({ sendReport, tail }) => sendReport({ step: label, message: `${label} keeps stopping on Windows: ${quickStops.length} times in 5 minutes (last exit code ${code})`, detail: tail(log, 40) }))
+        .catch(() => {})
+    }
     const now = path.join(RUN, `${label}.now`)
     const asked = fs.existsSync(now)
     fs.rmSync(now, { force: true })
