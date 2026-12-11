@@ -49,17 +49,24 @@ if [ ! -x "$NODE" ]; then
   echo "✓ Node.js $("$NODE" -v) ready"
 fi
 here="$(cd "$(dirname "$0")" && pwd)"
-# A setup run from Underboss's own copy of its code (~/.voice/src, which the invite page's message clones) first
-# fetches the newest version and runs that, so a plain "try again" always gets the latest fixes (2026-12-11: a retry
-# on Menawer's PC re-ran the old copy). Only that copy: a plugin's folder or this repo is never touched. If the
-# fetch fails (offline), the copy already on disk runs.
-src="$(cd "$here/../.." && pwd)"
-if [ "$1" = install ] && [ -z "$UB_SELF_UPDATED" ] && [ -d "$src/.git" ] && [ "$src" = "$(cd "$VOICE_HOME/src" 2>/dev/null && pwd)" ]; then
-  echo "› Getting the newest Underboss setup…"
-  git -C "$src" pull -q --ff-only 2>/dev/null || { git -C "$src" fetch -q --depth 1 origin 2>/dev/null && git -C "$src" reset -q --hard FETCH_HEAD 2>/dev/null; } || true
-  UB_SELF_UPDATED=1
-  export UB_SELF_UPDATED
-  exec sh "$src/plugin/scripts/voice.sh" "$@"
+# Install and update always run the newest Underboss: when this computer has Underboss's own clone of its code
+# (~/.voice/src, which the invite page's message makes), it is fetched first and its copy of this script runs, from
+# whichever copy was started (the clone itself, or the plugin's folder that Claude Code keeps, which only changes when
+# Claude Code refreshes the plugin). So "try again" or "update Underboss" always gets the latest fixes (2026-12-11:
+# a retry on Menawer's PC re-ran the old copy). If the fetch fails (offline), the clone runs only when this script is
+# the clone itself; otherwise this copy carries on.
+src="$(cd "$VOICE_HOME/src" 2>/dev/null && pwd)"
+if { [ "$1" = install ] || [ "$1" = update ]; } && [ -z "$UB_SELF_UPDATED" ] && [ -n "$src" ] && [ -d "$src/.git" ] && [ -f "$src/plugin/scripts/voice.sh" ]; then
+  echo "› Getting the newest Underboss…"
+  fetched=
+  if git -C "$src" pull -q --ff-only 2>/dev/null; then fetched=1
+  elif git -C "$src" fetch -q origin 2>/dev/null && git -C "$src" reset -q --hard FETCH_HEAD 2>/dev/null; then fetched=1
+  fi
+  if [ -n "$fetched" ] || [ "$here" = "$src/plugin/scripts" ]; then
+    UB_SELF_UPDATED=1
+    export UB_SELF_UPDATED
+    exec sh "$src/plugin/scripts/voice.sh" "$@"
+  fi
 fi
 [ -n "$win" ] && here="$(cygpath -m "$here")"
 exec "$NODE" "$here/voice.mjs" "$@"

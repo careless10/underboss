@@ -112,6 +112,21 @@ function findSource() {
   fail("Couldn't find the Underboss bridge code that came with the plugin. Reinstall the plugin and try again.")
 }
 
+/**
+ * An update brings the newest code by itself: the folder it copies from is a git clone (Underboss's own ~/.voice/src,
+ * or the plugin's clone that Claude Code keeps under plugins/marketplaces), so it is fast-forwarded first. Before
+ * (2026-12-11), an update copied whatever that clone held, so a fix on GitHub never reached a computer until Claude
+ * Code refreshed the plugin, which a non-technical person never does. Offline or a clone with local changes: the code
+ * already there is used.
+ */
+function pullSource(source) {
+  if (!fs.existsSync(path.join(source, '.git'))) return
+  const git = (args) => spawnSync('git', ['-C', source, ...args], { stdio: 'ignore', timeout: 120_000, windowsHide: true }).status === 0
+  say('Getting the newest Underboss…')
+  if (git(['pull', '-q', '--ff-only']) || (git(['fetch', '-q', 'origin']) && git(['reset', '-q', '--hard', 'FETCH_HEAD']))) ok('newest code fetched')
+  else console.log("! Couldn't reach GitHub for the newest code; updating from the copy already on this computer.")
+}
+
 // Only what the bridge needs: no phone app, designs, evals, builds, dependencies or secrets.
 const PARTS = ['server', 'web', 'coordinator', 'tools', 'bin']
 const SKIP = new Set(['server/build', 'server/public', 'server/.env', 'server/tmp', 'web/dist', 'bin/ios'])
@@ -547,6 +562,7 @@ async function install({ updating = false } = {}) {
   if (!MAC && !WIN) fail('Underboss can be set up on a Mac or a Windows PC.')
   lockInstall()
   const source = findSource()
+  if (updating) pullSource(source)
   fs.mkdirSync(LOGS, { recursive: true })
   const previous = readConfig() ?? {}
   const cloudflared = await ensureCloudflared()

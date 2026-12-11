@@ -5,7 +5,7 @@ description: Update Underboss on this computer to the version that came with the
 
 # Update Underboss
 
-First make sure the plugin itself is current: tell them to update it under **/plugin** (in the desktop app: + › Plugins › Manage plugins) if they haven't, since the code comes with the plugin. Then run with Bash and wait (a few minutes):
+Run with Bash and wait (a few minutes). It fetches the newest Underboss from GitHub by itself; don't ask them to update anything first:
 
 ```
 sh "${CLAUDE_PLUGIN_ROOT}/scripts/voice.sh" update

@@ -356,13 +356,26 @@ class Coordinator {
       ...(calendar ? ['--mcp-config', JSON.stringify(mcpConfig)] : []),
       '--tools', 'ListAgents,SendMessage,ToolSearch,Skill,Bash',
       '--allowedTools', ...allowed,
-      '--append-system-prompt', prompt,
+      ...this.#promptArgs(prompt),
       // Re-render the prompt on every request so edits to VOICE_COORDINATOR.md apply
       // after a restart, even though the conversation itself is resumed.
       '--system-prompt-snapshot', 'off',
     ]
     if (this.#sessionId) args.push('--resume', this.#sessionId)
     return args
+  }
+
+  /**
+   * The coordinator's instructions (VOICE_COORDINATOR.md, ~33 KB): on the command line on a Mac, from a file on Windows.
+   * A Windows command line holds at most 32,767 characters, and this prompt alone fills it, so the start failed with
+   * "spawn ENAMETOOLONG" and the bridge restarted every 10 s (Menawer's PC, 2026-12-11). Re-written at every start.
+   */
+  #promptArgs(prompt: string): string[] {
+    if (process.platform !== 'win32') return ['--append-system-prompt', prompt]
+    const file = path.join(this.#root, 'storage', 'coordinator-prompt.md')
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, prompt)
+    return ['--append-system-prompt-file', file]
   }
 
   #spawn() {
