@@ -17,11 +17,16 @@
 // its server/.env and storage/), tunnel.token, logs/, config.json. The background services are
 // LaunchAgents app.voice.bridge and app.voice.tunnel, so they never collide with a bridge set up
 // by hand (local.voice-bridge). Secrets are never printed.
+//
+// Windows (2026-12-11; Menawer by voice: "make the computer-side setup work on Windows too"): the same commands from
+// the Claude desktop app on a PC. Node is the win-x64 zip (voice.sh), cloudflared.exe and claude.exe are fetched the
+// same way, and the two services run under bin/win-service.mjs (started at sign-in from the Startup folder,
+// restarted if they stop, no admin) with logs in VOICE_HOME/logs.
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const HOME = process.env.VOICE_HOME || path.join(os.homedir(), '.voice')
 const SELF = fileURLToPath(import.meta.url)
@@ -34,6 +39,8 @@ const PAGE_PORT = Number(process.env.VOICE_SETUP_PORT ?? 4777)
 const PAGE_URL = `http://127.0.0.1:${PAGE_PORT}`
 const AGENTS = path.join(os.homedir(), 'Library', 'LaunchAgents')
 const MAC = process.platform === 'darwin'
+const WIN = process.platform === 'win32'
+const EXE = WIN ? '.exe' : ''
 const DEFAULT_LABELS = { label: 'app.voice.bridge', tunnelLabel: 'app.voice.tunnel' }
 
 const say = (s) => console.log(`› ${s}`)
@@ -154,10 +161,18 @@ async function download(url, dest) {
 /** cloudflared (the tunnel that gives the bridge its https address), a private copy in ~/.voice/bin. */
 async function ensureCloudflared() {
   if (process.env.VOICE_CLOUDFLARED && works(process.env.VOICE_CLOUDFLARED)) return process.env.VOICE_CLOUDFLARED
-  const bin = path.join(HOME, 'bin', 'cloudflared')
+  const bin = path.join(HOME, 'bin', `cloudflared${EXE}`)
   if (works(bin)) return bin
-  if (!MAC) fail('Underboss can be set up on a Mac for now.')
   say('Downloading cloudflared (the secure tunnel to your phone)…')
+  if (WIN) {
+    // Cloudflare publishes a plain .exe for Windows (x64; Windows on ARM runs it too).
+    fs.mkdirSync(path.dirname(bin), { recursive: true })
+    await download('https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe', bin)
+    if (!works(bin)) fail("cloudflared was downloaded but won't run on this PC.")
+    ok('cloudflared ready')
+    return bin
+  }
+  if (!MAC) fail('Underboss can be set up on a Mac or a Windows PC.')
   const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-cf-'))
   await download(`https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-${arch}.tgz`, path.join(tmp, 'cf.tgz'))
@@ -179,13 +194,16 @@ async function ensureCloudflared() {
 function findClaude() {
   const fromShell = () => {
     try {
+      if (WIN) return execFileSync('where', ['claude'], { encoding: 'utf8', timeout: 10_000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).split(/\r?\n/).find((l) => /\.exe$/i.test(l.trim()))?.trim() ?? ''
       return execFileSync('/bin/sh', ['-lc', 'command -v claude'], { encoding: 'utf8', timeout: 10_000 }).trim()
     } catch {
       return ''
     }
   }
   const home = os.homedir()
-  const candidates = [process.env.VOICE_CLAUDE, path.join(home, '.local', 'bin', 'claude'), path.join(home, '.claude', 'local', 'claude'), fromShell(), '/opt/homebrew/bin/claude', '/usr/local/bin/claude']
+  const candidates = WIN
+    ? [process.env.VOICE_CLAUDE, path.join(home, '.local', 'bin', 'claude.exe'), fromShell()]
+    : [process.env.VOICE_CLAUDE, path.join(home, '.local', 'bin', 'claude'), path.join(home, '.claude', 'local', 'claude'), fromShell(), '/opt/homebrew/bin/claude', '/usr/local/bin/claude']
   return candidates.find((c) => c && fs.existsSync(c) && works(c)) ?? ''
 }
 
@@ -193,7 +211,9 @@ function ensureClaude() {
   let claude = findClaude()
   if (!claude) {
     say("Installing Claude Code's command-line tool (Underboss's background helper runs on it)…")
-    run('/bin/bash', ['-c', 'curl -fsSL https://claude.ai/install.sh | bash'], { cwd: os.homedir() })
+    // Anthropic's installers put it in ~/.local/bin (claude.exe on Windows); neither needs admin.
+    if (WIN) run('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', 'irm https://claude.ai/install.ps1 | iex'], { cwd: os.homedir() })
+    else run('/bin/bash', ['-c', 'curl -fsSL https://claude.ai/install.sh | bash'], { cwd: os.homedir() })
     claude = findClaude()
     if (!claude) fail("Couldn't install Claude Code's command-line tool. See https://code.claude.com/docs/en/setup")
   }
@@ -211,10 +231,14 @@ function claudeSignedIn(claude) {
 
 /** The environment every bridge script gets: Underboss's own Node first, the service names, the tools. */
 function scriptEnv(c = readConfig()) {
-  const dirs = [path.dirname(NODE), c?.claude ? path.dirname(c.claude) : '', '/usr/bin', '/bin', '/usr/sbin', '/sbin'].filter(Boolean)
+  const dirs = [path.dirname(NODE), c?.claude ? path.dirname(c.claude) : '', ...(WIN ? [] : ['/usr/bin', '/bin', '/usr/sbin', '/sbin'])].filter(Boolean)
+  // Windows keeps its PATH under "Path"; one key, or child processes may see the old one.
+  const pathKey = WIN ? (Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') ?? 'Path') : 'PATH'
+  const base = { ...process.env }
+  if (WIN) for (const k of Object.keys(base)) if (k.toUpperCase() === 'PATH' && k !== pathKey) delete base[k]
   return {
-    ...process.env,
-    PATH: [...dirs, process.env.PATH ?? ''].join(':'),
+    ...base,
+    [pathKey]: [...dirs, process.env[pathKey] ?? ''].join(path.delimiter),
     VOICE_HOME: HOME,
     VB_ROOT: BRIDGE,
     VOICE_MANAGER: SELF,
@@ -228,8 +252,27 @@ function scriptEnv(c = readConfig()) {
 // ---------------------------------------------------------------------------------------------
 // Services
 
-const loaded = (label) => spawnSync('launchctl', ['print', `gui/${process.getuid()}/${label}`], { stdio: 'ignore' }).status === 0
+/** Windows' services (bin/win-service.mjs in the installed bridge): only after the code is copied. */
+const winService = () => import(pathToFileURL(path.join(BRIDGE, 'bin', 'win-service.mjs')).href)
+/** Is the service running (Mac: loaded in launchd; Windows: its supervisor is alive)? */
+function loaded(label) {
+  if (WIN) {
+    try {
+      const pid = JSON.parse(fs.readFileSync(path.join(HOME, 'run', `${label}.json`), 'utf8')).supervisor
+      process.kill(pid, 0)
+      return true
+    } catch (e) {
+      return e?.code === 'EPERM'
+    }
+  }
+  return spawnSync('launchctl', ['print', `gui/${process.getuid()}/${label}`], { stdio: 'ignore' }).status === 0
+}
 const plistOf = (label) => path.join(AGENTS, `${label}.plist`)
+/** Set up to run in the background (a LaunchAgent, or Windows' saved service). */
+const serviceMade = (label) => fs.existsSync(WIN ? path.join(HOME, 'run', `${label}.service.json`) : plistOf(label))
+const serviceLog = (label) => (WIN ? path.join(LOGS, `${label}.log`) : `~/Library/Logs/${label}.log`)
+/** Voice comes from the account's credit (relay) or the person's own Gemini key. */
+const voiceReady = () => Boolean(envValue('GEMINI_API_KEY')) || (Boolean(envValue('VOICE_RELAY_URL')) && Boolean(envValue('VOICE_RELAY_TOKEN')))
 
 async function healthy(url, ms = 2500) {
   try {
@@ -253,7 +296,7 @@ async function start() {
   const c = readConfig()
   if (!c) fail('Underboss is not installed yet: run the setup first.')
   if (!/^https:\/\//.test(envValue('PUBLIC_ORIGIN'))) fail('Paste the invite code on the Underboss page first.')
-  if (!envValue('GEMINI_API_KEY')) fail('Save the Gemini key on the Underboss page first.')
+  if (!voiceReady()) fail('Save the Gemini key on the Underboss page first.')
   if (loaded(c.label)) {
     // Already loaded: never reinstall a running service (that would cut a call); just wait for it.
     say('Underboss is already set to run in the background; waiting for it to answer…')
@@ -262,7 +305,7 @@ async function start() {
     if (!run(NODE, [path.join(BRIDGE, 'bin', 'install-service.mjs')])) fail('Starting the background service failed.')
   }
   if (!(await waitFor(() => healthy(`${localUrl()}/healthz`), 90))) {
-    fail(`Underboss didn't answer within 90 s. Its log: ~/Library/Logs/${c.label}.log`)
+    fail(`Underboss didn't answer within 90 s. Its log: ${serviceLog(c.label)}`)
   }
   ok(`Underboss is running on this computer (${localUrl()})`)
   const origin = envValue('PUBLIC_ORIGIN')
@@ -271,9 +314,15 @@ async function start() {
 }
 
 /** SessionStart: load the LaunchAgents again if they were unloaded (they restart themselves otherwise). */
-function ensure() {
+async function ensure() {
   const c = readConfig()
-  if (!c || !MAC) return
+  if (!c) return
+  if (WIN) {
+    const svc = await winService().catch(() => null)
+    for (const label of [c.tunnelLabel, c.label]) if (svc && serviceMade(label) && !loaded(label)) svc.start(label)
+    return
+  }
+  if (!MAC) return
   for (const label of [c.tunnelLabel, c.label]) {
     if (fs.existsSync(plistOf(label)) && !loaded(label)) {
       spawnSync('launchctl', ['bootstrap', `gui/${process.getuid()}`, plistOf(label)], { stdio: 'ignore' })
@@ -294,7 +343,10 @@ async function pageUp() {
 }
 
 function stopPage() {
-  const pid = Number(fs.readFileSync(path.join(HOME, 'page.pid'), 'utf8').trim() || 0)
+  let pid = 0
+  try {
+    pid = Number(fs.readFileSync(path.join(HOME, 'page.pid'), 'utf8').trim() || 0)
+  } catch {}
   if (pid) {
     try {
       process.kill(pid)
@@ -307,17 +359,31 @@ async function page({ open = flag('--open') } = {}) {
   if (!readConfig()) fail('Underboss is not installed yet: run the setup first.')
   if (!(await pageUp())) {
     fs.mkdirSync(LOGS, { recursive: true })
-    const out = fs.openSync(path.join(LOGS, 'page.log'), 'a')
-    const child = spawn(NODE, [path.join(BRIDGE, 'bin', 'setup-page.mjs')], { cwd: BRIDGE, env: scriptEnv(), detached: true, stdio: ['ignore', out, out] })
-    fs.writeFileSync(path.join(HOME, 'page.pid'), String(child.pid))
-    child.unref()
+    const pageArgs = [path.join(BRIDGE, 'bin', 'setup-page.mjs')]
+    if (WIN) {
+      // Through Task Scheduler (bin/win-service.mjs launch), so the page outlives the chat command that started it.
+      // Only Underboss's own settings go with it (saved in VOICE_HOME/run), not the whole environment.
+      const all = scriptEnv()
+      const keys = ['VOICE_HOME', 'VB_ROOT', 'VOICE_MANAGER', 'VOICE_LABEL', 'VOICE_TUNNEL_LABEL', 'VOICE_CLOUDFLARED', 'VOICE_CLAUDE', 'VOICE_SETUP_PORT', 'UNDERBOSS_URL']
+      const env = { PATH: Object.entries(all).find(([k]) => k.toUpperCase() === 'PATH')?.[1] ?? '', ...Object.fromEntries(keys.filter((k) => all[k]).map((k) => [k, all[k]])) }
+      ;(await winService()).launch('underboss-page', NODE, pageArgs, { cwd: BRIDGE, env, log: path.join(LOGS, 'page.log') })
+    } else {
+      const out = fs.openSync(path.join(LOGS, 'page.log'), 'a')
+      const child = spawn(NODE, pageArgs, { cwd: BRIDGE, env: scriptEnv(), detached: true, stdio: ['ignore', out, out] })
+      fs.writeFileSync(path.join(HOME, 'page.pid'), String(child.pid))
+      child.unref()
+    }
     if (!(await waitFor(pageUp, 10))) fail(`The Underboss page didn't start. Its log: ${path.join(LOGS, 'page.log')}`)
   }
   // `--code K7P-4QX` (from /underboss:setup CODE): the page fills it in and connects by itself.
-  const code = arg('--code')?.trim()
+  const code = option('--code')?.trim()
   const url = code && /^[A-Za-z0-9-]{6,12}$/.test(code) ? `${PAGE_URL}/?code=${encodeURIComponent(code)}` : PAGE_URL
   ok(`Underboss page: ${url}`)
-  if (open && MAC && !process.env.VOICE_NO_OPEN) spawnSync('open', [url], { stdio: 'ignore' })
+  if (open && !process.env.VOICE_NO_OPEN) {
+    if (MAC) spawnSync('open', [url], { stdio: 'ignore' })
+    // The default browser; the empty "" is start's window title.
+    else if (WIN) spawnSync('cmd.exe', ['/c', 'start', '""', url], { stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true })
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -339,7 +405,7 @@ function lockInstall() {
 }
 
 async function install({ updating = false } = {}) {
-  if (!MAC) fail('Underboss can be set up on a Mac for now (Windows is coming).')
+  if (!MAC && !WIN) fail('Underboss can be set up on a Mac or a Windows PC.')
   lockInstall()
   const source = findSource()
   fs.mkdirSync(LOGS, { recursive: true })
@@ -361,6 +427,13 @@ async function install({ updating = false } = {}) {
     updatedAt: new Date().toISOString(),
   }
   writeConfig(config)
+  // Windows won't replace files a running program has open (the bridge's native modules), so an update stops the
+  // bridge first and starts it again after the build.
+  const stoppedForUpdate = WIN && loaded(config.label)
+  if (stoppedForUpdate) {
+    say('Stopping Underboss while its code is replaced…')
+    ;(await winService()).stop(config.label)
+  }
   say(`Copying Underboss's code from ${source}`)
   copyCode(source)
   say('Building Underboss (the first time takes a few minutes)…')
@@ -380,13 +453,14 @@ async function install({ updating = false } = {}) {
   }
   ok(`Underboss ${pluginVersion()} installed in ${HOME}`)
 
-  const connected = /^https:\/\//.test(envValue('PUBLIC_ORIGIN')) && Boolean(envValue('GEMINI_API_KEY'))
-  if (connected && fs.existsSync(plistOf(config.label))) {
+  const connected = /^https:\/\//.test(envValue('PUBLIC_ORIGIN')) && voiceReady()
+  if (connected && serviceMade(config.label)) {
     say('Restarting Underboss with the new code…')
-    spawnSync('launchctl', ['kickstart', '-k', `gui/${process.getuid()}/${config.label}`], { stdio: 'ignore' })
+    if (WIN) (await winService()).start(config.label)
+    else spawnSync('launchctl', ['kickstart', '-k', `gui/${process.getuid()}/${config.label}`], { stdio: 'ignore' })
     if (await waitFor(() => healthy(`${localUrl()}/healthz`), 90)) ok('Underboss is running')
-    else fail(`Underboss didn't come back within 90 s. Its log: ~/Library/Logs/${config.label}.log`)
-  }
+    else fail(`Underboss didn't come back within 90 s. Its log: ${serviceLog(config.label)}`)
+  } else if (stoppedForUpdate) (await winService()).start(config.label)
   // A running page would serve the old code: restart it. A first install (or one not connected
   // yet) opens it for the next steps; an update just brings the status page back.
   const pageWasUp = await pageUp()
@@ -405,7 +479,7 @@ async function status() {
   const lines = [
     [`installed`, `${c.pluginVersion} in ${HOME}`],
     ['address', origin || 'not connected yet (paste the invite code on the Underboss page)'],
-    ['Gemini key', envValue('GEMINI_API_KEY') ? 'saved' : 'missing'],
+    ['voice', envValue('VOICE_RELAY_TOKEN') ? 'voice credit (Underboss account)' : envValue('GEMINI_API_KEY') ? 'own Gemini key' : 'missing'],
     ['bridge service', loaded(c.label) ? 'loaded' : 'not loaded'],
     ['bridge', (await healthy(`${localUrl()}/healthz`)) ? `answering on ${localUrl()}` : 'not answering'],
     ['tunnel service', loaded(c.tunnelLabel) ? 'loaded' : 'not loaded'],
@@ -416,16 +490,27 @@ async function status() {
   for (const [k, v] of lines) console.log(`${k.padEnd(15)} ${v}`)
 }
 
-function uninstall() {
+async function uninstall() {
   const c = readConfig() ?? DEFAULT_LABELS
+  const svc = WIN ? await winService().catch(() => null) : null
   for (const label of [c.label, c.tunnelLabel]) {
-    spawnSync('launchctl', ['bootout', `gui/${process.getuid()}/${label}`], { stdio: 'ignore' })
-    fs.rmSync(plistOf(label), { force: true })
+    if (WIN) svc?.remove(label)
+    else {
+      spawnSync('launchctl', ['bootout', `gui/${process.getuid()}/${label}`], { stdio: 'ignore' })
+      fs.rmSync(plistOf(label), { force: true })
+    }
     ok(`stopped and removed ${label}`)
   }
   if (fs.existsSync(path.join(HOME, 'page.pid'))) stopPage()
   if (flag('--keep-files')) ok(`kept ${HOME}`)
-  else {
+  else if (WIN) {
+    // This very script runs on VOICE_HOME's node.exe, which Windows won't delete while it runs: remove the rest
+    // now and the folder a few seconds after this exits.
+    await new Promise((r) => setTimeout(r, 1500)) // let the stopped services let go of their files
+    for (const name of fs.readdirSync(HOME)) if (name !== 'node') fs.rmSync(path.join(HOME, name), { recursive: true, force: true })
+    spawn('cmd.exe', ['/c', `ping -n 4 127.0.0.1 >nul & rmdir /s /q "${HOME}"`], { detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true }).unref()
+    ok(`removed ${HOME}`)
+  } else {
     fs.rmSync(HOME, { recursive: true, force: true })
     ok(`removed ${HOME}`)
   }

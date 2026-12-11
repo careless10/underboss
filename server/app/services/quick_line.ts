@@ -6,6 +6,7 @@ import hub, { type HubEvent } from '#services/event_hub'
 import { listAliases } from '#services/aliases'
 import { spokenWordsRule } from '#services/spoken_words'
 import { projectRoot } from '#services/paths'
+import { personalize, userName } from '#services/user_name'
 import { geminiUpstream, noteBalanceHeader, openaiUpstream, requestHeaders } from '#services/relay'
 import { openaiKey, transcriptionPrompt } from '#services/speech'
 
@@ -37,15 +38,18 @@ const MODEL = () => env.get('QUICK_LINE_MODEL') || 'gemini-3.5-flash-lite'
 const LIMIT_MS = 5000
 
 const INSTRUCTION = (hints: string, context: Context, sessions: string[], fromText = false, lang: 'ar' | 'en' | '' = '') =>
+  personalize(
   'Menawer is talking by voice from his Underboss phone app. His words go to voice-coordinator (Claude), which relays them to ' +
   'his Claude Code sessions (the session list below) and does the real work. You give the fast first reply. ' +
   (fromText
     ? 'His words, as transcribed, are in the message. Fill in four things and return JSON.\n'
     : 'Fill in five things and return JSON.\n' +
       TRANSCRIPT_RULE) +
-  RULES(fromText ? 'his words' : 'your transcript', fromText, lang) +
+  RULES(fromText ? 'his words' : 'your transcript', fromText, lang)
+  ) + // his own words and the replies below are never rewritten
   (context.lines.length
-    ? `The conversation just before this (oldest first), only to understand him; never repeat it:\n${context.lines.map((l) => `- ${l}`).join('\n')}\n`
+    ? personalize('The conversation just before this (oldest first), only to understand him; never repeat it:\n') +
+      `${context.lines.map((l) => `- ${l}`).join('\n')}\n`
     : 'No conversation before this.\n') +
   `Session list: ${sessions.length ? sessions.join('; ') : 'none'}\n` +
   `Session in focus: ${context.focus ?? 'none'}\n\n` +
@@ -140,7 +144,7 @@ function lastLines(lines: string[]) {
 function lineFor(e: HubEvent): { line: string; focus?: string } | null {
   if (e.type === 'turn.queued') {
     const t = clip(e.text)
-    return t ? { line: `Menawer: ${t}` } : null
+    return t ? { line: `${userName()}: ${t}` } : null
   }
   if (e.type !== 'turn.completed') return null
   const t = clip(e.text)

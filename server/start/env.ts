@@ -129,6 +129,8 @@ export default await Env.create(new URL('../', import.meta.url), {
   APNS_SANDBOX: Env.schema.boolean.optional(),
   PUSH_REMINDER_TIMES: Env.schema.number.optional(),
   COORDINATOR_NAME: Env.schema.string.optional(),
+  // A friend's first name, for the prompts written about this bridge's person (services/user_name.ts). Unset on Menawer's own.
+  VOICE_USER_NAME: Env.schema.string.optional(),
   // The app this bridge pairs with: voicedev on the Voice Dev test bridge (the web sign-in page's link).
   APP_SCHEME: Env.schema.string.optional(),
   COORDINATOR_MODEL: Env.schema.string.optional(),

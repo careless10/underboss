@@ -38,13 +38,13 @@ export default class AuthController {
     const code = String(request.input('code') ?? '')
     if (!hasPendingPairing()) {
       recordFailure(ip)
-      return response.unauthorized({ error: 'No pairing code is waiting. Run node bin/pair.mjs on the computer, then scan or type the new code.' })
+      return response.unauthorized({ error: 'No sign-in code is waiting. On your computer, ask Claude: "Show my Underboss code." Then scan or type it.' })
     }
     if (!redeemPairing(code)) {
       recordFailure(ip)
       logger.warn({ ip }, 'pairing failed')
       await new Promise((r) => setTimeout(r, 400))
-      return response.unauthorized({ error: 'That code is wrong or has expired. Run node bin/pair.mjs again.' })
+      return response.unauthorized({ error: 'That code is wrong or has expired. Ask Claude on your computer for a new Underboss code.' })
     }
     logger.info({ ip }, 'device paired')
     failures.delete(ip)

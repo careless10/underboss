@@ -17,4 +17,4 @@ Tell them in two or three plain sentences whether Underboss is working, and what
 sh "${CLAUDE_PLUGIN_ROOT}/scripts/voice.sh" page --open
 ```
 
-It's http://127.0.0.1:4777 (in the desktop app also in the Browser pane, Cmd+Shift+B). If Underboss isn't installed yet, offer `/underboss:setup`. If the bridge isn't answering, `sh "${CLAUDE_PLUGIN_ROOT}/scripts/voice.sh" start` starts it again. Don't edit Underboss's files by hand.
+It's http://127.0.0.1:4777 (in the desktop app also in the Browser pane, Cmd+Shift+B on a Mac). If Underboss isn't installed yet, offer `/underboss:setup`. If the bridge isn't answering, `sh "${CLAUDE_PLUGIN_ROOT}/scripts/voice.sh" start` starts it again. Don't edit Underboss's files by hand.

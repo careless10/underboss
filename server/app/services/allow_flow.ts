@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import coordinator from '#services/coordinator'
 import { addAutoAllow, listDenials, type Denial } from '#services/denials'
+import { personalize } from '#services/user_name'
 
 /**
  * "Allow from now on" for an action auto mode blocked: add the rule to his autoMode.allow, then
@@ -25,7 +26,8 @@ export async function allowDenial(
   try {
     coordinator.submit(
       randomUUID(),
-      `[from the Underboss app] Menawer allowed this from now on${via === 'voice' ? ' by voice, after hearing it read back' : ''} (an auto-mode allow rule was added to his settings): "${text}". Tell the ${d.session} session it may try again: ${d.tool} ${d.action}`,
+      personalize(`[from the Underboss app] Menawer allowed this from now on${via === 'voice' ? ' by voice, after hearing it read back' : ''} (an auto-mode allow rule was added to his settings): `) +
+        `"${text}". Tell the ${d.session} session it may try again: ${d.tool} ${d.action}`,
       'text'
     )
   } catch {}

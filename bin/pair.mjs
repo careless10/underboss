@@ -6,8 +6,11 @@
 //
 //   node bin/pair.mjs                      uses PUBLIC_ORIGIN from server/.env
 //   node bin/pair.mjs --origin https://x   another address (e.g. a fresh tunnel)
+//   --short / --long                       force the code's kind (tests; normally it asks the bridge)
 //
-// The code works once, for 10 minutes; a new run replaces it. Only its SHA-256 is saved, in
+// The code is 5 letters and works once, for 5 minutes, when the running bridge takes short codes
+// (its /healthz says pairing: 'short'; 5 wrong tries delete it); otherwise 20 letters for 10 minutes,
+// as before. A new run replaces it. Only its SHA-256 is saved, in
 // storage/pairing.json (read by server/app/services/pairing.ts). Phones already paired stay
 // signed in.
 import { spawn } from 'node:child_process'
@@ -22,7 +25,6 @@ const here = path.dirname(fileURLToPath(import.meta.url))
 const root = process.env.VB_ROOT ?? path.resolve(here, '..')
 const QRCode = createRequire(path.join(here, '..', 'server', 'package.json'))('qrcode')
 const file = path.join(root, 'storage', 'pairing.json')
-const MINUTES = 10
 
 const arg = (name) => {
   const i = process.argv.indexOf(name)
@@ -45,12 +47,33 @@ if (!/^https:\/\/[^/\s]+$/.test(origin)) {
   process.exit(1)
 }
 
-// 4 groups of 5 from an unambiguous alphabet (~100 bits): easy to type if the camera can't scan.
+// Short (5 letters, 5 minutes) only when the bridge on this computer says it takes them: an older bridge
+// wants at least 16 letters and has no per-code try limit. Unreachable or older → the 20-letter code.
+async function bridgeTakesShort() {
+  try {
+    const { bridgeUrl } = await import('./port.mjs')
+    const r = await fetch(bridgeUrl('/healthz'), { signal: AbortSignal.timeout(1500) })
+    return (await r.json())?.pairing === 'short'
+  } catch {
+    return false
+  }
+}
+const short = process.argv.includes('--short') || (!process.argv.includes('--long') && (await bridgeTakesShort()))
+const MINUTES = short ? 5 : 10
+// Letters only for the short code (no switching keyboards; no i, l, o), shown in capitals, typed any case.
+// The long one: 4 groups of 5 from an unambiguous alphabet (~100 bits).
+const letters = 'abcdefghjkmnpqrstuvwxyz'
 const abc = 'abcdefghjkmnpqrstuvwxyz23456789'
-const code = Array.from(randomBytes(20), (b) => abc[b % abc.length]).join('').match(/.{5}/g).join('-')
-const hash = createHash('sha256').update(code.replace(/-/g, '')).digest('base64') // same normalisation as pairing.ts
+// rejection sampling: no modulo bias
+const pick = (set, n) => {
+  const out = []
+  while (out.length < n) for (const b of randomBytes(n * 2)) if (b < 256 - (256 % set.length) && out.length < n) out.push(set[b % set.length])
+  return out.join('')
+}
+const code = short ? pick(letters, 5).toUpperCase() : pick(abc, 20).match(/.{5}/g).join('-')
+const hash = createHash('sha256').update(code.toLowerCase().replace(/-/g, '')).digest('base64') // same normalisation as pairing.ts
 fs.mkdirSync(path.dirname(file), { recursive: true })
-fs.writeFileSync(file, JSON.stringify({ hash, expiresAt: Date.now() + MINUTES * 60_000 }), { mode: 0o600 })
+fs.writeFileSync(file, JSON.stringify({ hash, expiresAt: Date.now() + MINUTES * 60_000, ...(short ? { short: true, wrong: 0 } : {}) }), { mode: 0o600 })
 fs.chmodSync(file, 0o600) // mode above only applies when the file is new
 
 // An https link, so any phone camera can open it: it opens the Voice app directly (universal
@@ -68,13 +91,13 @@ if (process.argv.includes('--json')) {
 const svg = await QRCode.toString(link, { type: 'svg', margin: 2, errorCorrectionLevel: 'M' })
 const expires = Date.now() + MINUTES * 60_000
 const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pair Voice</title><style>
+<title>Sign in to Underboss</title><style>
 :root{color-scheme:light dark}body{margin:0;min-height:100vh;display:grid;place-items:center;font:16px/1.5 -apple-system,system-ui,Segoe UI,sans-serif;background:#f5f5f7;color:#111}
 @media (prefers-color-scheme:dark){body{background:#000;color:#f5f5f7}.muted{color:#98989d!important}}
 main{text-align:center;padding:24px;max-width:440px}.qr{background:#fff;border-radius:20px;padding:18px;width:min(340px,80vw);margin:20px auto}.qr svg{display:block;width:100%;height:auto}
 h1{font-size:26px;margin:0}.muted{color:#6e6e73}code{font:600 20px ui-monospace,Menlo,Consolas,monospace;letter-spacing:.04em}
 .gone .qr,.gone code{opacity:.15;filter:blur(3px)}</style></head><body><main>
-<h1>Pair the Voice app</h1><p class="muted">Scan with your phone camera, then tap <b>Open in Voice</b>.</p>
+<h1>Sign in to Underboss</h1><p class="muted">Scan with your phone's camera, or tap <b>Scan QR code</b> in the Underboss app.</p>
 <div class="qr">${svg}</div>
 <p class="muted">Or type this code on the sign-in screen:</p><p><code>${code}</code></p>
 <p class="muted" id="left"></p></main><script>

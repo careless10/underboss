@@ -9,6 +9,7 @@ import hub, { type HubEvent } from '#services/event_hub'
 import { openaiKey, SpeechError } from '#services/speech'
 import { loadVocabulary } from '#services/vocabulary'
 import { projectRoot } from '#services/paths'
+import { personalize } from '#services/user_name'
 
 /**
  * "Live mode": a full-duplex GPT-Live voice session (gpt-live-1) whose real work is
@@ -37,7 +38,7 @@ export const LIVE_VOICES = [
 function liveInstructions() {
   const base = fs.readFileSync(path.join(projectRoot(), 'coordinator', 'LIVE_VOICE.md'), 'utf8')
   const { terms } = loadVocabulary()
-  return `${base}\nOther words he uses: ${terms.join(', ')}.`
+  return personalize(`${base}\nOther words he uses: `) + `${terms.join(', ')}.`
 }
 
 class LiveSession {

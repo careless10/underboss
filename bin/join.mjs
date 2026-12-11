@@ -42,7 +42,8 @@ const askHidden = (question) =>
     })
   })
 
-const plugin = Boolean(process.env.VOICE_HOME) && process.platform === 'darwin'
+// Windows too since 2026-12-11: the tunnel then runs under bin/win-service.mjs instead of a LaunchAgent.
+const plugin = Boolean(process.env.VOICE_HOME) && (process.platform === 'darwin' || process.platform === 'win32')
 let cloudflared = process.env.VOICE_CLOUDFLARED ?? ''
 if (!cloudflared) try {
   cloudflared =
@@ -119,7 +120,9 @@ const fromUnderboss = async (raw) => {
     if (ok && v.body.ready?.gemini) voice = { url: v.body.relayUrl, token: v.body.token, balance: v.body.balance, minutes: v.body.minutesLeft }
     else if (ok) voice = { off: 'not_ready' }
   } catch {}
-  return { o: a.body.origin, t: a.body.tunnelToken, p: port, voice }
+  // Their name as the invite has it ('Friend' when nobody typed one): the prompts use it instead of "Menawer".
+  const n = typeof r.body.account?.name === 'string' && r.body.account.name !== 'Friend' ? r.body.account.name : null
+  return { o: a.body.origin, t: a.body.tunnelToken, p: port, voice, n }
 }
 
 // The relay lines in server/.env (readable by this user only), as bin/set-relay.mjs writes them.
@@ -159,7 +162,16 @@ try {
 // that wasn't made from a token (the owner's own tunnel) is left alone: stop instead. The
 // token goes to cloudflared as an argument and into its LaunchAgent; it's never shown.
 const agent = path.join(os.homedir(), 'Library', 'LaunchAgents', 'com.cloudflare.cloudflared.plist')
-if (!dryRun && plugin) {
+if (!dryRun && plugin && process.platform === 'win32') {
+  // Windows (the plugin): the token in VOICE_HOME/tunnel.token (in the user's own profile), cloudflared run by a
+  // supervisor that starts at sign-in and restarts it if it stops (bin/win-service.mjs, no admin).
+  const label = process.env.VOICE_TUNNEL_LABEL || 'app.voice.tunnel'
+  const tokenFile = path.join(process.env.VOICE_HOME, 'tunnel.token')
+  fs.mkdirSync(process.env.VOICE_HOME, { recursive: true })
+  fs.writeFileSync(tokenFile, invite.t, { mode: 0o600 })
+  const svc = await import('./win-service.mjs')
+  svc.install(label, cloudflared, ['tunnel', '--no-autoupdate', 'run', '--token-file', tokenFile], { cwd: process.env.VOICE_HOME })
+} else if (!dryRun && plugin) {
   const label = process.env.VOICE_TUNNEL_LABEL || 'app.voice.tunnel'
   const tokenFile = path.join(process.env.VOICE_HOME, 'tunnel.token')
   fs.mkdirSync(process.env.VOICE_HOME, { recursive: true })
@@ -225,7 +237,7 @@ if (!dryRun && !plugin && process.platform === 'win32') {
     process.exit(1)
   }
 }
-const setupArgs = ['--origin', invite.o, ...(invite.p ? ['--port', String(invite.p)] : []), ...(invite.a ? ['--app', invite.a] : [])]
+const setupArgs = ['--origin', invite.o, ...(invite.p ? ['--port', String(invite.p)] : []), ...(invite.a ? ['--app', invite.a] : []), ...(typeof invite.n === 'string' && invite.n ? ['--name', invite.n] : [])]
 execFileSync(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), 'setup.mjs'), ...setupArgs], { stdio: 'inherit', env: process.env })
 console.log(dryRun ? `✓ Practice mode: invite code is valid for ${invite.o} (no tunnel started)` : `✓ Tunnel running. This bridge's address is ${invite.o}`)
 if (invite.voice?.token && !dryRun) {

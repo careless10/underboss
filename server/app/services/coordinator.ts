@@ -1,4 +1,5 @@
 import { spokenWordsRule } from '#services/spoken_words'
+import { OWNER, personalize, userName } from '#services/user_name'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
@@ -258,23 +259,30 @@ class Coordinator {
 
   #args() {
     const home = os.homedir()
-    const lastReply = path.join(this.#root, 'tools', 'last-reply.mjs')
-    const notes = path.join(this.#root, 'tools', 'notes.mjs')
-    const aliases = path.join(this.#root, 'tools', 'aliases.mjs')
-    const sessions = path.join(this.#root, 'tools', 'sessions.mjs')
-    const compact = path.join(this.#root, 'tools', 'compact.mjs')
-    const callback = path.join(this.#root, 'tools', 'callback.mjs')
-    const reminder = path.join(this.#root, 'tools', 'reminder.mjs')
+    // On Windows the coordinator's Bash runs in Git Bash, which drops backslashes: its tool paths (in its
+    // instructions and in these allow rules) are written C:/Users/… there (2026-12-11, Underboss on Windows).
+    const tool = (name: string) => {
+      const p = path.join(this.#root, 'tools', name)
+      return process.platform === 'win32' ? p.replaceAll('\\', '/') : p
+    }
+    const lastReply = tool('last-reply.mjs')
+    const notes = tool('notes.mjs')
+    const aliases = tool('aliases.mjs')
+    const sessions = tool('sessions.mjs')
+    const compact = tool('compact.mjs')
+    const callback = tool('callback.mjs')
+    const reminder = tool('reminder.mjs')
     // Directions and links on his phone outside a Live call (Fake real-time; /local/phone, 2026-12-01).
-    const phone = path.join(this.#root, 'tools', 'phone.mjs')
+    const phone = tool('phone.mjs')
     // Blocks SendMessage to, and reviving, sessions he hid in the Voice app (a hook, not an
-    // instruction: the coordinator can't talk its way past it).
-    const guard = path.join(this.#root, 'tools', 'hidden-guard.mjs')
-    const hooks = { hooks: { PreToolUse: [{ matcher: 'SendMessage|Bash', hooks: [{ type: 'command', command: `node ${guard}` }] }] } }
+    // instruction: the coordinator can't talk its way past it). Quoted for a folder with a space in it.
+    const guard = tool('hidden-guard.mjs')
+    const hooks = { hooks: { PreToolUse: [{ matcher: 'SendMessage|Bash', hooks: [{ type: 'command', command: `node "${guard}"` }] }] } }
     const revive = 'skills/message-session/revive.py'
     const codex = 'skills/agent-bridge/bin'
-    const prompt = fs
-      .readFileSync(path.join(this.#root, 'coordinator', 'VOICE_COORDINATOR.md'), 'utf8')
+    // Written for Menawer; a friend's bridge gets their name instead (services/user_name.ts), before his notes,
+    // aliases and sessions go in, so their wording is never touched.
+    const prompt = personalize(fs.readFileSync(path.join(this.#root, 'coordinator', 'VOICE_COORDINATOR.md'), 'utf8'))
       .replaceAll('__LAST_REPLY__', lastReply)
       .replaceAll('__NOTES__', notes)
       .replaceAll('__ALIASES__', aliases)
@@ -282,7 +290,7 @@ class Coordinator {
       .replaceAll('__COMPACT__', compact)
       .replaceAll('__CALLBACK__', callback)
       .replaceAll('__REMINDER__', reminder)
-      .replaceAll('__PHONE__', phone) + (spokenWordsRule() ? `\n\n${spokenWordsRule()}\n` : '')
+      .replaceAll('__PHONE__', phone) + (spokenWordsRule() ? `\n\n${personalize(spokenWordsRule())}\n` : '')
 
     // Only these may run; with --permission-mode dontAsk everything else is denied
     // without a prompt. The coordinator cannot approve anything for other sessions.
@@ -337,8 +345,12 @@ class Coordinator {
       '--effort', env.get('COORDINATOR_EFFORT') || 'low',
       '--permission-mode', 'dontAsk',
       '--permission-prompts', 'none',
-      // User settings carry the skills; local settings may carry broad allow rules.
-      '--setting-sources', 'user,project',
+      // User settings carry the skills; local settings may carry broad allow rules. Not 'project' (2026-12-11):
+      // it loads every CLAUDE.md up the tree, i.e. the developer handbook voice-bridge/CLAUDE.md (~99k tokens),
+      // into every request. That kept the context at ~140k right after each compaction (the menu showed
+      // 140-250%) and set off a compaction at every quiet moment. Measured with Haiku from coordinator/:
+      // 112k tokens with 'user,project', 13k with 'user'. Its own rules come from VOICE_COORDINATOR.md.
+      '--setting-sources', 'user',
       '--settings', JSON.stringify(hooks),
       '--strict-mcp-config',
       ...(calendar ? ['--mcp-config', JSON.stringify(mcpConfig)] : []),
@@ -359,6 +371,8 @@ class Coordinator {
     // Don't hand the bridge's own secrets to the Claude process.
     const childEnv = { ...process.env }
     for (const k of ['OPENAI_API_KEY', 'GEMINI_API_KEY', 'AUTH_PASSPHRASE', 'APP_KEY']) delete childEnv[k]
+    // tools/hidden-guard.mjs names the person in its refusal.
+    if (userName() !== OWNER) childEnv.VOICE_USER_NAME = userName()
 
     const proc = spawn(env.get('CLAUDE_BIN') || 'claude', this.#args(), {
       cwd,
@@ -581,7 +595,7 @@ class Coordinator {
       this.#compactId = randomUUID()
       logger.info({ contextTokens: this.#contextTokens, urgent }, 'coordinator: compacting')
       this.#publishContext()
-      this.#write({ type: 'user', uuid: this.#compactId, message: { role: 'user', content: `/compact ${COMPACT_INSTRUCTIONS}` } })
+      this.#write({ type: 'user', uuid: this.#compactId, message: { role: 'user', content: `/compact ${personalize(COMPACT_INSTRUCTIONS)}` } })
     }, wait)
   }
 

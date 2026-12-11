@@ -90,9 +90,33 @@ export function onBalance(listener: (b: { micro: number; at: number }) => void) 
 
 let fetchedAt = 0
 let lastAccount: Record<string, unknown> | null = null
+let prices: { voice: number; pro: number; at: number } | null = null
+
 /**
- * GET /api/account: `{ relay: false }` on a bridge with its own keys (the app then shows nothing);
- * otherwise the relay's account summary, asked at most once a minute, plus the last balance seen.
+ * What a minute costs in each mode, in micro-dollars, from the relay's public price list (`/v1/pricing`: KWD per
+ * minute for 'turn_by_turn' = Voice and 'realtime' = Pro, margin included). Asked at most once an hour, so a new
+ * rate table (e.g. Gemini TTS going up on 2027-01-01) shows here without a bridge change.
+ */
+async function perMinute(url: string, fetcher: typeof fetch) {
+  if (prices && Date.now() - prices.at < 3_600_000) return prices
+  try {
+    const res = await fetcher(`${url}/v1/pricing`, { signal: AbortSignal.timeout(5000) })
+    if (res.ok) {
+      const b = (await res.json()) as { usdPerKwd?: number; examples?: { mode: string; kwdPerMinute: number }[] }
+      const kwd = (mode: string) => Number(b.examples?.find((e) => e.mode === mode)?.kwdPerMinute)
+      const usd = Number(b.usdPerKwd)
+      if (usd > 0 && kwd('turn_by_turn') > 0 && kwd('realtime') > 0) {
+        prices = { voice: kwd('turn_by_turn') * usd * 1e6, pro: kwd('realtime') * usd * 1e6, at: Date.now() }
+      }
+    }
+  } catch {}
+  return prices
+}
+/**
+ * GET /api/account: `{ relay: false }` on a bridge with its own keys; otherwise the relay's account summary,
+ * asked at most once a minute, plus the last balance seen and `minutes: {voice, pro}`: about how long that lasts
+ * in each mode (the app's ☰ menu shows it as time, never as money: Menawer 2026-12-11, "the app is free, only voice
+ * costs, so the balance must be visible"; App Review: no prices or buying in the app).
  */
 export async function accountSummary(fetcher: typeof fetch = fetch): Promise<Record<string, unknown>> {
   const relay = relayConfig()
@@ -110,7 +134,10 @@ export async function accountSummary(fetcher: typeof fetch = fetch): Promise<Rec
       lastAccount = { error: 'relay not reachable' }
     }
   }
-  return { relay: true, ...(lastAccount ?? {}), balanceMicro: balance?.micro ?? null, balanceAt: balance?.at ?? null }
+  const left = typeof lastAccount?.availableMicro === 'number' ? (lastAccount.availableMicro as number) : (balance?.micro ?? null)
+  const rate = left === null ? null : await perMinute(relay.url, fetcher)
+  const minutes = left !== null && rate ? { voice: Math.floor(Math.max(0, left) / rate.voice), pro: Math.floor(Math.max(0, left) / rate.pro) } : null
+  return { relay: true, ...(lastAccount ?? {}), balanceMicro: balance?.micro ?? null, balanceAt: balance?.at ?? null, minutes }
 }
 
 /** For tests: forget cached state. */
@@ -118,6 +145,7 @@ export function resetRelayState() {
   balance = null
   fetchedAt = 0
   lastAccount = null
+  prices = null
 }
 
 /**

@@ -3,32 +3,51 @@
 # ~/.voice/node (downloaded once from nodejs.org and checked against nodejs.org's SHA-256 list; no
 # admin password, no Homebrew, works from the Claude desktop app), then runs voice.mjs with it.
 #   sh voice.sh install | page [--open] | start | status | update | uninstall [--keep-files]
+# Windows (2026-12-11): Claude Code runs this in Git Bash; Node is the win-x64 zip, and paths given to
+# Windows' node.exe are converted from /c/Users/… to C:/Users/… (cygpath -m).
 set -e
 VOICE_HOME="${VOICE_HOME:-$HOME/.voice}"
+win=
+case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) win=1 ;; esac
+if [ -n "$win" ]; then
+  VOICE_HOME="$(cygpath -m "$VOICE_HOME")"
+  NODE="$VOICE_HOME/node/node.exe"
+else
+  NODE="$VOICE_HOME/node/bin/node"
+fi
 export VOICE_HOME
-NODE="$VOICE_HOME/node/bin/node"
 if [ ! -x "$NODE" ]; then
   case "$(uname -s)" in
-    Darwin) os=darwin ;;
-    Linux) os=linux ;;
-    *) echo "Underboss can be set up on a Mac for now (Windows is coming)." >&2; exit 1 ;;
+    Darwin) os=darwin ext=tar.gz ;;
+    Linux) os=linux ext=tar.gz ;;
+    MINGW* | MSYS* | CYGWIN*) os=win ext=zip ;;
+    *) echo "Underboss can be set up on a Mac or a Windows PC." >&2; exit 1 ;;
   esac
   case "$(uname -m)" in arm64 | aarch64) arch=arm64 ;; *) arch=x64 ;; esac
   # A shell under Rosetta reports x86_64 on Apple silicon; the bridge wants the native build.
   [ "$os" = darwin ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] && arch=arm64
+  # Windows on ARM runs the x64 build (Git Bash itself is x64 there).
+  [ "$os" = win ] && arch=x64
   base="https://nodejs.org/dist/latest-v22.x"
   tmp="$(mktemp -d)"
   echo "› Downloading Node.js 22 for Underboss (once, about 50 MB)…"
   curl -fsSL "$base/SHASUMS256.txt" -o "$tmp/SHASUMS256.txt"
-  file="$(grep -o "node-v22[.0-9]*-$os-$arch\.tar\.gz" "$tmp/SHASUMS256.txt" | head -n 1)"
+  file="$(grep -o "node-v22[.0-9]*-$os-$arch\.$ext" "$tmp/SHASUMS256.txt" | head -n 1)"
   [ -n "$file" ] || { echo "No Node.js 22 download found for $os-$arch." >&2; exit 1; }
   curl -fsSL "$base/$file" -o "$tmp/$file"
-  (cd "$tmp" && grep "  $file\$" SHASUMS256.txt | shasum -a 256 -c - >/dev/null) || { echo "The Node.js download failed its checksum; try again." >&2; exit 1; }
-  tar -xzf "$tmp/$file" -C "$tmp"
+  if command -v shasum >/dev/null 2>&1; then sum="shasum -a 256"; else sum=sha256sum; fi
+  (cd "$tmp" && grep "  $file\$" SHASUMS256.txt | $sum -c - >/dev/null) || { echo "The Node.js download failed its checksum; try again." >&2; exit 1; }
+  if [ "$ext" = zip ]; then
+    unzip -q "$tmp/$file" -d "$tmp"
+  else
+    tar -xzf "$tmp/$file" -C "$tmp"
+  fi
   mkdir -p "$VOICE_HOME"
   rm -rf "$VOICE_HOME/node"
-  mv "$tmp/${file%.tar.gz}" "$VOICE_HOME/node"
+  mv "$tmp/${file%.$ext}" "$VOICE_HOME/node"
   rm -rf "$tmp"
   echo "✓ Node.js $("$NODE" -v) ready"
 fi
-exec "$NODE" "$(dirname "$0")/voice.mjs" "$@"
+here="$(cd "$(dirname "$0")" && pwd)"
+[ -n "$win" ] && here="$(cygpath -m "$here")"
+exec "$NODE" "$here/voice.mjs" "$@"

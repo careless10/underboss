@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import logger from '@adonisjs/core/services/logger'
 import env from '#start/env'
 import hub from '#services/event_hub'
+import { userName } from '#services/user_name'
 import { notify } from '#services/push'
 
 /**
@@ -219,7 +220,7 @@ export async function waitForAnswer(id: string, ms: number): Promise<'pending' |
 /** The `decision` object a PermissionRequest hook prints (code.claude.com/docs/en/hooks). */
 function hookDecision(p: Pending): { decision: Record<string, unknown> } {
   const a = p.answer!
-  if (a.decision === 'deny') return { decision: { behavior: 'deny', message: 'Menawer denied this from the Underboss app.' } }
+  if (a.decision === 'deny') return { decision: { behavior: 'deny', message: `${userName()} denied this from the Underboss app.` } }
   if (p.kind === 'question') return { decision: { behavior: 'allow', updatedInput: { ...(p.input.tool_input ?? {}), answers: a.answers } } }
   if (a.decision === 'always' && p.suggestions.length) return { decision: { behavior: 'allow', updatedPermissions: p.suggestions } }
   return { decision: { behavior: 'allow' } }

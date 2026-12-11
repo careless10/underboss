@@ -11,6 +11,8 @@
 // setting names are printed, never values.
 //
 // --port: the port the invite's tunnel sends traffic to (default 3333).
+// --name: the person's first name, from their Underboss invite (VOICE_USER_NAME: the voice and the coordinator
+//   say it where they were written to say "Menawer"; server/app/services/user_name.ts).
 // --app dev: the bridge is for the Voice Dev test app (com.uniqarn.voice.dev, scheme voicedev), with
 //   its own coordinator name, so it can share a Mac with a normal Voice bridge.
 // Set by the Voice plugin's manager: VOICE_LABEL (the service's name, for its log file) and
@@ -37,6 +39,7 @@ if (port && !/^\d{2,5}$/.test(port)) {
   process.exit(1)
 }
 const app = arg('--app')
+const name = (arg('--name') ?? '').normalize('NFC').trim().split(/\s+/)[0].replace(/[^\p{L}\p{M}'’-]/gu, '').slice(0, 30)
 if (app && app !== 'dev') {
   console.error('--app can only be dev')
   process.exit(1)
@@ -70,11 +73,15 @@ const wanted = {
   CLAUDE_BIN: claude,
   COORDINATOR_NAME: 'voice-coordinator',
   COORDINATOR_MODEL: 'haiku',
-  ...(process.env.VOICE_LABEL ? { VOICE_LOG_FILE: path.join(os.homedir(), 'Library', 'Logs', `${process.env.VOICE_LABEL}.log`) } : {}),
+  // The service's log, which the app's debug sheet reads: ~/Library/Logs on a Mac, VOICE_HOME/logs on Windows (win-service.mjs).
+  ...(process.env.VOICE_LABEL
+    ? { VOICE_LOG_FILE: process.platform === 'win32' ? path.join(process.env.VOICE_HOME || path.join(os.homedir(), '.voice'), 'logs', `${process.env.VOICE_LABEL}.log`) : path.join(os.homedir(), 'Library', 'Logs', `${process.env.VOICE_LABEL}.log`) }
+    : {}),
   ...(app === 'dev' ? { APNS_TOPIC: 'com.uniqarn.voice.dev', APP_SCHEME: 'voicedev', COORDINATOR_NAME: 'voice-coordinator-dev' } : {}),
+  ...(/\p{L}/u.test(name) ? { VOICE_USER_NAME: name } : {}),
 }
 // What an invite decides replaces an older value; everything else already there is kept.
-const decided = new Set([...(origin ? ['PUBLIC_ORIGIN'] : []), ...(port ? ['PORT'] : []), ...(app ? ['APNS_TOPIC', 'APP_SCHEME', 'COORDINATOR_NAME'] : []), 'VOICE_LOG_FILE', ...(process.env.VOICE_CLAUDE ? ['CLAUDE_BIN'] : [])])
+const decided = new Set([...(origin ? ['PUBLIC_ORIGIN'] : []), ...(port ? ['PORT'] : []), ...(app ? ['APNS_TOPIC', 'APP_SCHEME', 'COORDINATOR_NAME'] : []), 'VOICE_LOG_FILE', ...(process.env.VOICE_CLAUDE ? ['CLAUDE_BIN'] : []), ...(/\p{L}/u.test(name) ? ['VOICE_USER_NAME'] : [])])
 
 const lines = fs.existsSync(envFile) ? fs.readFileSync(envFile, 'utf8').split('\n') : []
 const has = (k) => lines.findIndex((l) => l.startsWith(`${k}=`))

@@ -78,7 +78,7 @@ function claudeStatus() {
   if (bin && fs.existsSync(bin)) {
     value = { found: true, signedIn: false }
     try {
-      const out = execFileSync(bin, ['auth', 'status'], { encoding: 'utf8', timeout: 15_000 })
+      const out = execFileSync(bin, ['auth', 'status'], { encoding: 'utf8', timeout: 15_000, windowsHide: true })
       value.signedIn = /"loggedIn"\s*:\s*true/.test(out)
     } catch {}
   }
@@ -91,6 +91,16 @@ function claudeStatus() {
 // which killed the bridge mid-call, and launchd refused the reload that followed.
 const LABEL = process.env.VOICE_LABEL || 'app.voice.bridge'
 function serviceLoaded() {
+  if (process.platform === 'win32') {
+    // Windows (bin/win-service.mjs): is the service's supervisor alive?
+    try {
+      const home = process.env.VOICE_HOME || path.join(os.homedir(), '.voice')
+      process.kill(JSON.parse(fs.readFileSync(path.join(home, 'run', `${LABEL}.json`), 'utf8')).supervisor, 0)
+      return true
+    } catch (e) {
+      return e?.code === 'EPERM'
+    }
+  }
   if (process.platform !== 'darwin') return null
   try {
     execFileSync('launchctl', ['print', `gui/${process.getuid()}/${LABEL}`], { stdio: 'ignore', timeout: 5000 })
@@ -120,7 +130,7 @@ function startService() {
   if (serviceLoaded()) return Promise.resolve(true) // already running (maybe busy): never restart it from here
   startError = ''
   starting = new Promise((resolve) => {
-    const child = spawn(process.execPath, [MANAGER, 'start'], { env: process.env, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(process.execPath, [MANAGER, 'start'], { env: process.env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
     let out = ''
     child.stdout.on('data', (d) => (out += d))
     child.stderr.on('data', (d) => (out += d))
@@ -176,7 +186,7 @@ const server = http.createServer(async (req, res) => {
     // Claude Code's own sign-in (it opens the browser); the coordinator runs on it.
     const bin = envValue('CLAUDE_BIN')
     if (!bin || !fs.existsSync(bin)) return send(400, { error: "Claude Code's command-line tool isn't installed. Run the Underboss setup again." })
-    const child = spawn(bin, ['auth', 'login'], { env: process.env, detached: true, stdio: 'ignore' })
+    const child = spawn(bin, ['auth', 'login'], { env: process.env, detached: true, stdio: 'ignore', windowsHide: true })
     child.unref()
     claudeCache.at = 0
     return send(202, { ok: true })
@@ -190,6 +200,8 @@ const server = http.createServer(async (req, res) => {
 })
 
 server.listen(PORT, '127.0.0.1', () => {
+  // Its own pid, so the plugin's manager can stop it however it was started (on Windows through Task Scheduler).
+  if (MANAGER && process.env.VOICE_HOME) fs.writeFileSync(path.join(process.env.VOICE_HOME, 'page.pid'), String(process.pid))
   console.log(`Underboss setup page: http://127.0.0.1:${PORT}${practice ? `   (practice mode, scratch folder ${root})` : ''}`)
 })
 server.on('error', (e) => {
@@ -255,7 +267,7 @@ async function newCode(qr,code,box,err){try{showCode(await post('/api/pair'),qr,
 function dash(){
   const paired=st.paired&&st.paired.count>0,coord=st.coordinator,cl=st.claude||{};
   const rows=[
-    row(st.bridge?'ok':'bad','Running on this computer',st.bridge?'Starts by itself when you log in.':'Not answering. Open Claude and run /underboss:status.'),
+    row(st.bridge?'ok':'bad','Running on this computer',st.bridge?'Starts by itself when you log in.':'Not answering. Ask Claude on this computer to check Underboss.'),
     row(st.remote?'ok':'bad','Reachable from your phone',st.remote?st.origin.replace('https://',''):'Not reachable at '+st.origin.replace('https://','')+' yet. The tunnel can take a minute.'),
     row(!cl.found?'bad':!cl.signedIn?'warn':coord==='ready'?'ok':'warn','Claude helper',!cl.found?'Claude Code’s command-line tool is missing.':!cl.signedIn?'Needs you to sign in to Claude once.':coord==='ready'?'Ready to pass your words to your Claude sessions.':'Starting ('+coord+')…',cl.found&&!cl.signedIn?'<button id="blogin">Sign in to Claude</button>':''),
     row(paired?'ok':'warn','Phone',paired?'Signed in '+ago(st.paired.lastAt)+(st.paired.count>1?' · '+st.paired.count+' sign-ins':''):'No phone signed in yet.'),

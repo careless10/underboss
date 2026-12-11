@@ -12,6 +12,7 @@ import { spokenWordsRule } from '#services/spoken_words'
 import { listSessions, sessionVocabulary } from '#services/sessions'
 import { listAliases } from '#services/aliases'
 import { projectRoot } from '#services/paths'
+import { personalize, personalizeDescriptions } from '#services/user_name'
 import { isPending } from '#services/secrets'
 import { geminiUpstream, noteBalance, RELAY_CLOSE } from '#services/relay'
 import { armCallback, considerCallback, notify, notifyPrefs } from '#services/push'
@@ -74,7 +75,7 @@ export const LIVEG_VOICES = [
 
 function instructions() {
   const base = fs.readFileSync(path.join(projectRoot(), 'coordinator', 'LIVE_G_VOICE.md'), 'utf8')
-  return `${base}\nOther words he uses: ${loadVocabulary().terms.join(', ')}.\n${spokenWordsRule()}`
+  return personalize(`${base}\nOther words he uses: `) + `${loadVocabulary().terms.join(', ')}.\n${personalize(spokenWordsRule())}`
 }
 
 /**
@@ -739,17 +740,19 @@ export class Relay {
                 {
                   text:
                     instructions() +
-                    (conversation.arabic
-                      ? '\n\nHe was speaking Gulf Arabic last time: open and continue in Gulf Arabic until he switches to English.'
-                      : '') +
-                    (this.#seed.length ? RESTORED_NOTE : '') +
-                    BLOCKED_NOTE +
-                    (remindersEnabled() ? reminderNote() : '') +
-                    (quietEnabled() ? QUIET_NOTE : ''),
+                    personalize(
+                      (conversation.arabic
+                        ? '\n\nHe was speaking Gulf Arabic last time: open and continue in Gulf Arabic until he switches to English.'
+                        : '') +
+                        (this.#seed.length ? RESTORED_NOTE : '') +
+                        BLOCKED_NOTE +
+                        (remindersEnabled() ? reminderNote() : '') +
+                        (quietEnabled() ? QUIET_NOTE : '')
+                    ),
                 },
               ],
             },
-            tools: [
+            tools: personalizeDescriptions([
               {
                 functionDeclarations: [
                   {
@@ -849,7 +852,7 @@ export class Relay {
                   },
                 ],
               },
-            ],
+            ]),
             // Wait longer before deciding he has finished talking (pauses mid-sentence in
             // Arabic were cutting him off). Interrupting the voice still works as before.
             realtimeInputConfig: {

@@ -45,7 +45,7 @@ export default function Login({ onDone }: { onDone: () => void }) {
   }
 
   const appLink = `${scheme}://pair?o=${encodeURIComponent(location.origin)}&c=${encodeURIComponent(code.trim())}`
-  const ready = code.replace(/[^a-z0-9]/gi, '').length >= 16
+  const ready = code.replace(/[^a-z0-9]/gi, '').length >= 5 // 5-letter codes since 2026-12-11
 
   return (
     <form className="login" onSubmit={submit}>
@@ -72,7 +72,7 @@ export default function Login({ onDone }: { onDone: () => void }) {
       ) : (
         <>
           <p>
-            On the computer, run <code>node bin/pair.mjs</code> and type the code it shows.
+            On your computer, ask Claude: <b>“Show my Underboss code.”</b> Then type the code it shows.
           </p>
           <input
             type="text"
@@ -81,7 +81,7 @@ export default function Login({ onDone }: { onDone: () => void }) {
             autoCapitalize="none"
             autoCorrect="off"
             spellCheck={false}
-            placeholder="xxxxx-xxxxx-xxxxx-xxxxx"
+            placeholder="ABCDE"
             value={code}
             onChange={(e) => setCode(e.target.value)}
             autoFocus

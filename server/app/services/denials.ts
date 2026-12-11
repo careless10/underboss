@@ -8,6 +8,7 @@ import logger from '@adonisjs/core/services/logger'
 import env from '#start/env'
 import hub from '#services/event_hub'
 import { projectRoot } from '#services/paths'
+import { userName } from '#services/user_name'
 
 const run = promisify(execFile)
 
@@ -243,7 +244,7 @@ export function draftRule(d: { session: string; tool: string; action: string; cw
         : d.tool === 'WebFetch'
           ? `fetching ${d.action}`
           : `using ${d.tool} with ${d.action}`
-  return `The ${d.session} session${where} ${what}, when Menawer asked for it (allowed by Menawer from the Underboss app on ${new Date().toISOString().slice(0, 10)}).`
+  return `The ${d.session} session${where} ${what}, when ${userName()} asked for it (allowed by ${userName()} from the Underboss app on ${new Date().toISOString().slice(0, 10)}).`
 }
 
 // ---------------------------------------------------------------------------- the list

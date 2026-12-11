@@ -17,6 +17,8 @@ try {
 }
 if (!Array.isArray(hidden) || !hidden.length) process.exit(0)
 const names = hidden.map((h) => String(h).toLowerCase())
+// Whose bridge: a friend's first name, passed in by coordinator.ts (unset on Menawer's own).
+const who = String(process.env.VOICE_USER_NAME ?? '').trim() || 'Menawer'
 const args = input.tool_input ?? {}
 let hit = null
 if (input.tool_name === 'SendMessage') {
@@ -36,7 +38,7 @@ process.stdout.write(
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
       permissionDecision: 'deny',
-      permissionDecisionReason: `${hit} is hidden in the Voice app, so it can't be messaged or woken. Tell Menawer it's hidden; he can show it again in the Voice app's Sessions tab.`,
+      permissionDecisionReason: `${hit} is hidden in the Voice app, so it can't be messaged or woken. Tell ${who} it's hidden; ${who === 'Menawer' ? 'he' : who} can show it again in the Voice app's Sessions tab.`,
     },
   })
 )

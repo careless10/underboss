@@ -6,10 +6,20 @@ import { projectRoot } from '#services/paths'
 /**
  * Sign-in by pairing: `node bin/pair.mjs` on the Mac makes a one-time code (shown as a QR code
  * and as text) and saves only its SHA-256 here, in storage/pairing.json. The phone or browser
- * trades the code for the long-lived sign-in cookie. A code works once, for 10 minutes; only
- * the newest one is valid. There are no usernames or passwords.
+ * trades the code for the long-lived sign-in cookie. A code works once; only the newest one is valid.
+ * There are no usernames or passwords.
+ *
+ * Short codes (2026-12-11, Menawer: "20 letters isn't reasonable to type, about 5"): 5 letters, 5 minutes,
+ * and the code is deleted after `SHORT_TRIES` wrong tries from anyone, on top of the controller's
+ * per-IP and overall limits (auth_controller.ts). 23^5 = 6.4M codes, so 5 tries guess one in ~1.3M.
+ * pair.mjs makes them only when this bridge says so (`/healthz` pairing: 'short'); older files
+ * without `short` are the 20-letter codes (10 minutes, at least 16 letters).
  */
-type Pairing = { hash: string; expiresAt: number }
+type Pairing = { hash: string; expiresAt: number; short?: boolean; wrong?: number }
+
+/** What `/healthz` tells bin/pair.mjs: this bridge takes short codes. */
+export const PAIRING_KIND = 'short'
+export const SHORT_TRIES = 5
 
 const file = () => process.env.PAIRING_FILE ?? path.join(projectRoot(), 'storage', 'pairing.json')
 
@@ -34,13 +44,26 @@ export const hasPendingPairing = () => {
 /** True once per code: a match also deletes it, so a photographed QR is useless afterwards. */
 export function redeemPairing(code: string): boolean {
   const p = load()
-  if (!p || p.expiresAt <= Date.now() || normalizeCode(code).length < 16) return false
+  if (!p || p.expiresAt <= Date.now()) return false
   const expected = Buffer.from(p.hash, 'base64')
   const given = digest(code)
-  if (expected.length !== given.length || !timingSafeEqual(expected, given)) return false
+  const ok = normalizeCode(code).length >= (p.short ? 5 : 16) && expected.length === given.length && timingSafeEqual(expected, given)
+  if (!ok) {
+    if (p.short) wrongTry(p)
+    return false
+  }
   fs.rmSync(file(), { force: true })
   notePaired()
   return true
+}
+
+/** A wrong try at a short code: counted in the file, and the code is gone after SHORT_TRIES. */
+function wrongTry(p: Pairing) {
+  const wrong = (p.wrong ?? 0) + 1
+  try {
+    if (wrong >= SHORT_TRIES) fs.rmSync(file(), { force: true })
+    else fs.writeFileSync(file(), JSON.stringify({ ...p, wrong }), { mode: 0o600 })
+  } catch {}
 }
 
 /**

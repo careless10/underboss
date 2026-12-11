@@ -105,7 +105,7 @@ function Sessions({ focus, onPickSession }: Props) {
     <>
       <p className="muted">
         All sessions on this Mac, running first. Tapping one sets it as the focus; nothing is sent to it. Add an alias
-        to call a session by a short name, e.g. "secretary" for menawer-secretary.
+        to call a session by a short name, e.g. "secretary" for office-secretary.
       </p>
       {error && <p className="error-text">{error}</p>}
       {!list && !error && <p className="muted">Loading…</p>}

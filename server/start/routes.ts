@@ -131,6 +131,26 @@ router
           const { accountSummary } = await import('#services/relay')
           return accountSummary()
         })
+        // Underboss invites from the Live screen's ☰ menu (2026-12-11): through this computer's own Underboss link
+        // (its member token, or the owner's admin key on Menawer's Mac), so the app needs no site sign-in
+        // (services/underboss_invites.ts). Older apps never ask.
+        router.get('underboss/invites', async ({ response }) => {
+          const { invitesState } = await import('#services/underboss_invites')
+          const r = await invitesState()
+          return response.status(r.status).send(r.body)
+        })
+        router.post('underboss/invites', async ({ request, response }) => {
+          const { newInvite } = await import('#services/underboss_invites')
+          const r = await newInvite(request.input('for'))
+          return response.status(r.status).send(r.body)
+        })
+        router
+          .post('underboss/invites/:code/revoke', async ({ params, response }) => {
+            const { cancelInvite } = await import('#services/underboss_invites')
+            const r = await cancelInvite(String(params.code))
+            return response.status(r.status).send(r.body)
+          })
+          .where('code', /^[A-Za-z0-9-]{6,8}$/)
         // The Calendar tab: his Google calendars' events, `from` a date (default today) for `days` (services/calendar.ts).
         router.get('calendar', async ({ request }) => {
           const { calendarRange, listEvents } = await import('#services/calendar')
@@ -186,7 +206,8 @@ router
   })
   .prefix('/api')
 
-router.get('/healthz', () => ({ ok: true }))
+// `pairing`: bin/pair.mjs makes 5-letter codes only for a bridge that answers 'short' (services/pairing.ts).
+router.get('/healthz', () => ({ ok: true, pairing: 'short' }))
 
 // Media files: signed in, or a signed link (video players don't send the cookie). See MediaController.
 router.get('/api/media/:id', [MediaController, 'show']).where('id', /^[0-9a-f]{32}$/)

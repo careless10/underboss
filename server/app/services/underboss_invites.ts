@@ -1,0 +1,149 @@
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { projectRoot } from '#services/paths'
+
+/**
+ * Underboss invites from the app's side menu (Menawer by voice, 2026-12-11: "the site has no Google/Apple sign-in,
+ * so how does it know who I am?"). There is no site login here: the app asks this bridge, and the bridge asks
+ * underbossai.com with this computer's own Underboss link:
+ *  - a member: the account token `/underboss:setup` saved when it redeemed their invite (bin/join.mjs writes
+ *    `underboss.token`, 0600: `~/.voice/underboss.token` beside a plugin install's `~/.voice/bridge`, else this
+ *    folder's `storage/`); the server keeps only its hash and answers `/api/me…` for that account;
+ *  - the owner (Menawer's own bridge, which never redeemed an invite): the admin key `underboss/bin/ub.mjs` uses
+ *    (`~/.config/underboss/admin-key`, 0600), so the server's `/admin/…` answers for the owner account.
+ * Only the invite parts are used here: the list, a new invite, cancelling one. `UNDERBOSS_OWNER=off` stops the
+ * bridge from using the admin key; `UNDERBOSS_URL`, `UNDERBOSS_TOKEN_FILE`, `UB_ADMIN_KEY_FILE` override paths.
+ */
+
+export type Link = { kind: 'member' | 'owner'; token: string }
+export type Invite = {
+  code: string
+  shown: string
+  url: string
+  for: string | null
+  state: 'open' | 'used' | 'expired' | 'revoked'
+  usedBy: string | null
+  createdAt: number
+  expiresAt: number
+  usedAt: number | null
+}
+export type Result = { status: number; body: Record<string, unknown> }
+
+const serverUrl = () => (process.env.UNDERBOSS_URL || 'https://underbossai.com').replace(/\/+$/, '')
+const TIMEOUT_MS = 10_000
+
+async function readSecret(file: string | undefined) {
+  if (!file) return null
+  try {
+    const s = (await fs.readFile(file, 'utf8')).trim()
+    return s.length >= 16 && s.length <= 512 && !/\s/.test(s) ? s : null
+  } catch {
+    return null
+  }
+}
+
+/** Where this computer's member token can be: the plugin's home, then this folder's storage. */
+export function tokenFiles(root = projectRoot(), env = process.env) {
+  const files = [env.UNDERBOSS_TOKEN_FILE, env.VOICE_HOME ? path.join(env.VOICE_HOME, 'underboss.token') : undefined]
+  if (path.basename(root) === 'bridge') files.push(path.join(path.dirname(root), 'underboss.token')) // ~/.voice/bridge → ~/.voice
+  files.push(path.join(root, 'storage', 'underboss.token'))
+  return files.filter((f): f is string => Boolean(f))
+}
+
+/** This computer's Underboss link: its member token first, else the owner's admin key; null when it has neither. */
+export async function underbossLink(root?: string, env = process.env): Promise<Link | null> {
+  for (const f of tokenFiles(root, env)) {
+    const token = await readSecret(f)
+    if (token) return { kind: 'member', token }
+  }
+  if (env.UNDERBOSS_OWNER === 'off') return null
+  const key = await readSecret(env.UB_ADMIN_KEY_FILE || path.join(os.homedir(), '.config', 'underboss', 'admin-key'))
+  return key ? { kind: 'owner', token: key } : null
+}
+
+async function ask(link: Link, method: 'GET' | 'POST', p: string, body?: unknown): Promise<Result> {
+  try {
+    const res = await fetch(serverUrl() + p, {
+      method,
+      headers: { 'Authorization': `Bearer ${link.token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    })
+    const json = (await res.json().catch(() => ({}))) as Record<string, unknown>
+    return { status: res.status, body: json }
+  } catch {
+    return { status: 0, body: {} }
+  }
+}
+
+const NOT_LINKED: Result = {
+  status: 200,
+  body: { linked: false, message: "This computer isn't linked to an Underboss account. Run /underboss:setup with an invite code on it first." },
+}
+
+/** The server's failure, as one plain sentence for the app. */
+function failure(r: Result): Result {
+  if (r.status === 0) return { status: 502, body: { error: 'unreachable', message: "Couldn't reach underbossai.com from your computer. Try again in a minute." } }
+  if (r.status === 401) return { status: 409, body: { error: 'unlinked', message: "Underboss doesn't recognise this computer any more. Run /underboss:setup on it again." } }
+  if (r.status === 429) return { status: 429, body: { error: 'too_many_tries', message: 'Too many tries. Wait ten minutes and try again.' } }
+  const message = typeof r.body.message === 'string' ? r.body.message : `Underboss answered ${r.status}.`
+  return { status: r.status >= 400 && r.status < 500 ? r.status : 502, body: { error: String(r.body.error ?? 'failed'), message } }
+}
+
+const base = (l: Link) => (l.kind === 'owner' ? '/admin' : '/api/me')
+
+/** Who this computer is on Underboss, how many invites are left (null = no limit) and its invites, newest first. */
+export async function invitesState(root?: string): Promise<Result> {
+  const link = await underbossLink(root)
+  if (!link) return NOT_LINKED
+  const r = await ask(link, 'GET', link.kind === 'owner' ? '/admin/state' : '/api/me')
+  if (r.status !== 200) return failure(r)
+  const me = (r.body.me ?? {}) as Record<string, unknown>
+  const invites = (Array.isArray(r.body.invites) ? r.body.invites : []) as Invite[]
+  return {
+    status: 200,
+    body: {
+      linked: true,
+      name: me.name ?? null,
+      role: me.role === 'owner' ? 'owner' : 'member',
+      invitesLeft: typeof me.invitesLeft === 'number' ? me.invitesLeft : null,
+      allowance: typeof me.allowance === 'number' ? me.allowance : null,
+      invites: invites.map(pick).sort((a, b) => b.createdAt - a.createdAt),
+    },
+  }
+}
+
+const pick = (i: Invite): Invite => ({
+  code: i.code,
+  shown: i.shown,
+  url: i.url,
+  for: i.for ?? null,
+  state: i.state,
+  usedBy: i.usedBy ?? null,
+  createdAt: i.createdAt,
+  expiresAt: i.expiresAt,
+  usedAt: i.usedAt ?? null,
+})
+
+/** A new invite, optionally for a name (1 to 40 characters, the server checks). */
+export async function newInvite(forName: unknown, root?: string): Promise<Result> {
+  const link = await underbossLink(root)
+  if (!link) return { status: 409, body: { error: 'not_linked', message: String(NOT_LINKED.body.message) } }
+  const name = typeof forName === 'string' && forName.trim() ? forName.trim().slice(0, 40) : null
+  const r = await ask(link, 'POST', `${base(link)}/invites`, { for: name })
+  if (r.status !== 201) return failure(r)
+  return { status: 201, body: { code: r.body.code, shown: r.body.shown, url: r.body.url, for: r.body.for ?? null, expiresAt: r.body.expiresAt, invitesLeft: r.body.invitesLeft ?? null } }
+}
+
+/** Cancels an open invite of this account; its invite comes back to them. */
+export async function cancelInvite(code: string, root?: string): Promise<Result> {
+  const link = await underbossLink(root)
+  if (!link) return { status: 409, body: { error: 'not_linked', message: String(NOT_LINKED.body.message) } }
+  const clean = code.replace(/[^A-Za-z0-9]/g, '').toUpperCase()
+  if (clean.length !== 6) return { status: 400, body: { error: 'bad_code', message: 'That is not an invite code.' } }
+  const r = await ask(link, 'POST', `${base(link)}/invites/${clean}/revoke`)
+  if (r.status === 404) return { status: 404, body: { error: 'not_found', message: 'That invite is already used, cancelled or not yours.' } }
+  if (r.status !== 200) return failure(r)
+  return { status: 200, body: { ok: true, invitesLeft: r.body.invitesLeft ?? null } }
+}

@@ -24,7 +24,7 @@ let token = ''
 try {
   token = fs.readFileSync(path.join(root, 'storage', 'local-token'), 'utf8').trim()
 } catch {
-  console.error('No storage/local-token yet: run `node bin/ring.mjs` once, or ask Menawer.')
+  console.error('No storage/local-token yet: run `node bin/ring.mjs` once, or ask the person this computer belongs to.')
   process.exit(1)
 }
 const body = { action, url: action === 'open' ? arg : undefined, target: action === 'click' ? arg : undefined, direction: action === 'scroll' ? arg || 'down' : undefined }
