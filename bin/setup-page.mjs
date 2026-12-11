@@ -486,6 +486,7 @@ code{font:600 20px ui-monospace,Menlo,Consolas,monospace;letter-spacing:.04em;co
 <section class="step"><div class="big"><div class="dot" id="overall"></div><h2 id="headline"></h2></div>
 <div id="rows"></div><button id="bpair" class="quiet">Connect another phone</button>
 <div id="pair2" hidden><div class="qr" id="qr2"></div><p class="center">On the phone, open the <b>Underboss</b> app and tap <b>Scan QR code</b>. Or type this code in it<span class="withname">, with the computer name <b class="cname"></b></span>:</p><p class="center"><code id="code2"></code></p><p class="center" id="left2"></p><button id="b4" class="quiet">New code</button></div><p class="center" id="joined" hidden><b>Your phone is connected.</b></p>
+<p class="center" id="closeit">You can close this page, the chat and the Claude app. Underboss keeps working while this computer is on and awake, and starts again by itself after a restart.</p>
 <div class="err" id="e4"></div></section>
 <section class="step" id="folderbox"><p><b>Optional:</b> want Claude to make pictures or documents you can open on your phone? Start that chat here.</p>
 <a class="btn quiet" id="fopen" href="#">Start a chat for that</a><p class="center" id="fnote">If Claude asks <b>"Trust this workspace?"</b>, click Yes.</p></section>
@@ -533,6 +534,7 @@ function dash(){
   $('headline').textContent=good?'Underboss is working':st.bridge?'Underboss needs a look':'Underboss is not running';
   $('dtitle').textContent=good?'You’re set':'Underboss';
   $('where').textContent=good?'Talk to Claude from your phone.':'Your Underboss at '+host;
+  $('closeit').hidden=!good;
   $('rows').innerHTML=rows.join('');
   $('folderbox').hidden=!st.folder;if(st.folder){$('fopen').href=st.folder.link}
   const b=$('blogin');if(b)b.onclick=()=>claudeLogin(b,'e4');

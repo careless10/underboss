@@ -36,3 +36,8 @@ setTimeout(() => {
 setTimeout(() => {
   import('#services/computer_access').then((m) => m.watchComputerAccess()).catch(() => {})
 }, 5000).unref()
+
+// A plugin install keeps itself up to date (services/auto_update.ts); does nothing on a bridge set up by hand.
+setTimeout(() => {
+  import('#services/auto_update').then((m) => m.watchForUpdates()).catch(() => {})
+}, 5000).unref()

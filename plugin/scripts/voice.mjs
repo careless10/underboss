@@ -13,6 +13,8 @@
 //   ensure                        restart the services if they aren't loaded (SessionStart hook)
 //   status                        is everything running?
 //   update [--source <folder>]    copy and build the newest code, keep settings, restart
+//   auto-update [--now]           update by itself if GitHub has a new version and nobody is using Underboss
+//                                 (the running bridge asks twice a day through bin/auto-update.mjs)
 //   uninstall [--keep-files]      stop and remove the services and ~/.voice
 //
 // Everything lives in VOICE_HOME (default ~/.voice): node/, bin/cloudflared, bridge/ (the code,
@@ -179,6 +181,13 @@ function pullSource(source) {
   say('Getting the newest Underboss…')
   if (git(['pull', '-q', '--ff-only']) || (git(['fetch', '-q', 'origin']) && git(['reset', '-q', '--hard', 'FETCH_HEAD']))) ok('newest code fetched')
   else console.log("! Couldn't reach GitHub for the newest code; updating from the copy already on this computer.")
+}
+
+/** What a git command in `source` prints ('' when it fails). */
+function gitOut(source, args) {
+  if (!source || !fs.existsSync(path.join(source, '.git'))) return ''
+  const r = spawnSync('git', ['-C', source, ...args], { encoding: 'utf8', timeout: 60_000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
+  return r.status === 0 ? r.stdout.trim() : ''
 }
 
 /** True when the git clone `source` is behind GitHub (fetched just now). Offline or not a clone: false. */
@@ -534,6 +543,11 @@ async function start() {
 async function ensure() {
   const c = readConfig()
   if (!c) return
+  const look = readJson(UPDATES)?.lookedAt ?? 0
+  const starter = path.join(BRIDGE, 'bin', 'auto-update.mjs')
+  if (fs.existsSync(starter) && (Date.now() - look > 2 * LOOK_EVERY_MS || (Date.now() - look > LOOK_EVERY_BROKEN_MS && !(await healthy(`${localUrl()}/healthz`, 4000))))) {
+    spawnSync(NODE, [starter], { stdio: 'ignore', timeout: 10_000, windowsHide: true })
+  }
   if (WIN) {
     const svc = await winService().catch(() => null)
     for (const label of [c.tunnelLabel, c.label]) if (svc && serviceMade(label) && !loaded(label)) svc.start(label)
@@ -652,7 +666,7 @@ async function install({ updating = false } = {}) {
   if (!MAC && !WIN) fail('Underboss can be set up on a Mac or a Windows PC.')
   lockInstall()
   const source = findSource()
-  if (updating) pullSource(source)
+  if (updating && !process.env.UB_NO_PULL) pullSource(source)
   fs.mkdirSync(LOGS, { recursive: true })
   const previous = readConfig() ?? {}
   const cloudflared = await ensureCloudflared()
@@ -668,6 +682,7 @@ async function install({ updating = false } = {}) {
     cloudflared,
     claude,
     source,
+    commit: gitOut(source, ['rev-parse', 'HEAD']) || undefined,
     installedAt: previous.installedAt ?? new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   }
@@ -694,6 +709,7 @@ async function install({ updating = false } = {}) {
     if (!run(NODE, [path.join(BRIDGE, 'bin', script)], { log })) console.log(`! ${script} failed (optional; see ${log})`)
   }
   if (flag('--add-plugin')) ensurePlugin(claude, source)
+  if (updating && !process.env.UB_AUTO) refreshPlugin(claude)
   const signedIn = claudeSignedIn(claude)
   if (!signedIn) {
     console.log(`! Claude Code's command-line tool isn't signed in. Underboss's helper needs it: open the Underboss page for the one step.`)
@@ -725,6 +741,106 @@ async function install({ updating = false } = {}) {
   } else if (pageWasUp) await page({ open: false })
 }
 
+/**
+ * The plugin's own copy in Claude (its skills and hooks). Claude Code leaves automatic updates off for plugins that
+ * don't come from Anthropic, and a marketplace can't turn them on, so Underboss refreshes its own plugin with Claude's
+ * own commands. New chats get it; open ones keep the old copy. Never stops an update.
+ */
+function refreshPlugin(claude) {
+  const ask = (args) => {
+    const r = spawnSync(claude, args, { encoding: 'utf8', timeout: 180_000, windowsHide: true, cwd: os.homedir(), stdio: ['ignore', 'pipe', 'ignore'] })
+    return r.status === 0 ? r.stdout : null
+  }
+  try {
+    const mine = () => JSON.parse(ask(['plugin', 'list', '--json']) ?? '[]').find((p) => String(p?.id ?? '').startsWith(`${pluginName()}@`) && p.scope === 'user')
+    const before = mine()
+    if (!before) return null
+    ask(['plugin', 'marketplace', 'update', before.id.split('@')[1]])
+    ask(['plugin', 'update', before.id, '--scope', 'user'])
+    const now = mine()?.version
+    if (now && now !== before.version) ok(`the Underboss plugin in Claude is now ${now} (new chats use it)`)
+    return now ?? null
+  } catch {
+    return null
+  }
+}
+
+/** Is an install or update running right now? */
+function installing() {
+  try {
+    process.kill(Number(fs.readFileSync(path.join(HOME, 'install.lock'), 'utf8')), 0)
+    return true
+  } catch (e) {
+    return e?.code === 'EPERM'
+  }
+}
+
+/** Nobody is using Underboss: no call, no app on screen, nothing being answered, for the last few minutes. */
+async function nobodyUsingIt() {
+  try {
+    const token = fs.readFileSync(path.join(BRIDGE, 'storage', 'local-token'), 'utf8').trim()
+    const r = await fetch(`${localUrl()}/local/status`, { headers: { 'x-local-token': token }, signal: AbortSignal.timeout(4000) })
+    return r.ok && (await r.json()).quiet === true
+  } catch {
+    return false
+  }
+}
+
+const UPDATES = path.join(HOME, 'auto-update.json')
+const LOOK_EVERY_MS = 12 * 3_600_000
+const LOOK_EVERY_BROKEN_MS = 3_600_000
+/**
+ * Underboss keeps itself up to date, with nothing for the person to do (Menawer by voice, 2026-12-12). Twice a day the
+ * running bridge starts this in the background (bin/auto-update.mjs), and so does a new Claude chat when the last look
+ * is old or Underboss isn't answering (`ensure`). A version that differs from the installed one is fetched and
+ * installed with ITS manager, only while nobody is using Underboss. If it doesn't come up, the version that worked is
+ * put back and that one is skipped until the next is out; the failure reaches underbossai.com like any other.
+ * Then the plugin inside Claude is refreshed. Off: "autoUpdate": false in config.json, or UB_AUTO_UPDATE=off.
+ */
+async function autoUpdate() {
+  const c = readConfig()
+  if (!c?.source || c.autoUpdate === false || process.env.UB_AUTO_UPDATE === 'off') return
+  // Only a finished setup: before that the person is in the middle of it.
+  if (!/^https:\/\//.test(envValue('PUBLIC_ORIGIN')) || !voiceReady() || !serviceMade(c.label) || installing()) return
+  const seen = readJson(UPDATES) ?? {}
+  const note = (o) => fs.writeFileSync(UPDATES, JSON.stringify(Object.assign(seen, o), null, 2) + '\n')
+  const up = await healthy(`${localUrl()}/healthz`, 5000)
+  if (!flag('--now') && Date.now() - (seen.lookedAt ?? 0) < (up ? LOOK_EVERY_MS : LOOK_EVERY_BROKEN_MS)) return
+  // In use: leave without noting a look, so the next ask (minutes later) tries again.
+  if (up && !(await nobodyUsingIt())) return
+  note({ lookedAt: Date.now() })
+  const git = (args) => spawnSync('git', ['-C', c.source, ...args], { stdio: 'ignore', timeout: 120_000, windowsHide: true }).status === 0
+  if (!git(['fetch', '-q', 'origin'])) return note({ result: "couldn't reach GitHub" })
+  let newest = ''
+  try {
+    newest = JSON.parse(gitOut(c.source, ['show', 'FETCH_HEAD:plugin/.claude-plugin/plugin.json'])).version
+  } catch {}
+  if (!newest) return note({ result: "couldn't read the newest version" })
+  if (newest !== c.pluginVersion && newest !== seen.skip) {
+    const good = c.commit || gitOut(c.source, ['rev-parse', 'HEAD'])
+    const manager = path.join(c.source, 'plugin', 'scripts', 'voice.mjs')
+    const log = path.join(LOGS, 'update.log')
+    const env = { ...process.env, UB_AUTO: '1', UB_SELF_UPDATED: '1', UB_HEALING: '1', UB_NO_PULL: '1' }
+    const put = async (commit) => {
+      if (!git(['reset', '-q', '--hard', commit])) return false
+      const r = spawnSync(NODE, [manager, 'update', '--no-open'], { env, cwd: HOME, windowsHide: true, stdio: ['ignore', fs.openSync(log, 'a'), fs.openSync(log, 'a')] })
+      return r.status === 0 && (await waitFor(() => healthy(`${localUrl()}/healthz`), 30))
+    }
+    fs.mkdirSync(LOGS, { recursive: true })
+    fs.appendFileSync(log, `--- ${new Date().toISOString()} ${c.pluginVersion} → ${newest}\n`)
+    say(`Updating Underboss ${c.pluginVersion} → ${newest}…`)
+    if (await put('FETCH_HEAD')) note({ result: `updated to ${newest}`, updatedAt: Date.now(), from: c.pluginVersion, skip: undefined })
+    else {
+      fs.appendFileSync(log, `--- ${newest} didn't work; putting ${c.pluginVersion} back\n`)
+      const back = good ? await put(good) : false
+      note({ skip: newest, result: `${newest} didn't work; ${back ? `${c.pluginVersion} is back` : 'and the old one did not come back'}` })
+      say(`Automatic update from ${c.pluginVersion} to ${newest}`)
+      fail(`${newest} didn't start here; ${back ? 'went back to the version that worked' : 'going back failed too'}`)
+    }
+  } else note({ result: newest === c.pluginVersion ? `${newest} is the newest` : `${newest} is skipped (it didn't work here)` })
+  note({ plugin: refreshPlugin(c.claude) ?? undefined })
+}
+
 async function status() {
   const c = readConfig()
   if (!c) {
@@ -741,6 +857,7 @@ async function status() {
     ['tunnel service', loaded(c.tunnelLabel) ? 'loaded' : 'not loaded'],
     ['from the phone', origin ? ((await healthy(`${origin}/healthz`, 6000)) ? 'reachable' : 'NOT reachable') : '-'],
     ['Claude command', c.claude ? `${c.claude}${claudeSignedIn(c.claude) ? '' : ' (NOT signed in)'}` : 'missing'],
+    ['updates', c.autoUpdate === false ? 'automatic updates are off' : `automatic${readJson(UPDATES)?.lookedAt ? `, last looked ${new Date(readJson(UPDATES).lookedAt).toLocaleString()}: ${readJson(UPDATES).result ?? ''}` : ''}`],
     ['Underboss page', (await pageUp()) ? PAGE_URL : 'closed (open it with /underboss:status)'],
   ]
   for (const [k, v] of lines) console.log(`${k.padEnd(15)} ${v}`)
@@ -789,6 +906,7 @@ const commands = {
   page: () => page(),
   start,
   ensure,
+  'auto-update': autoUpdate,
   status,
   uninstall,
 }

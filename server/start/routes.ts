@@ -354,8 +354,9 @@ router.get('/local/status', async ({ request, response }) => {
   if (!isLocal(request)) return response.forbidden({ error: 'Local only' })
   const { pairedInfo } = await import('#services/pairing')
   const { default: coordinator } = await import('#services/coordinator')
+  const { quiet } = await import('#services/auto_update')
   const c = coordinator.status
-  return { coordinator: { status: c.status, busy: c.busy }, paired: pairedInfo(), origin: env.get('PUBLIC_ORIGIN') ?? '' }
+  return { coordinator: { status: c.status, busy: c.busy }, paired: pairedInfo(), origin: env.get('PUBLIC_ORIGIN') ?? '', quiet: quiet() }
 })
 
 // Directions or a web page on his phone (`node tools/phone.mjs maps <place>` | `link <url> [title]`,
