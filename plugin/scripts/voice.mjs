@@ -25,6 +25,7 @@
 // same way, and the two services run under bin/win-service.mjs (started at sign-in from the Startup folder,
 // restarted if they stop, no admin) with logs in VOICE_HOME/logs.
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -138,9 +139,9 @@ function copyCode(source) {
 // ---------------------------------------------------------------------------------------------
 // Tools: cloudflared and Claude Code's command
 
-function run(cmd, args, { quiet = false, env, cwd, log } = {}) {
+function run(cmd, args, { quiet = false, env, cwd, log, timeout } = {}) {
   const out = log ? fs.openSync(log, 'a') : quiet ? 'ignore' : 'inherit'
-  const r = spawnSync(cmd, args, { cwd: cwd ?? BRIDGE, env: env ?? scriptEnv(), stdio: ['ignore', out, out] })
+  const r = spawnSync(cmd, args, { cwd: cwd ?? BRIDGE, env: env ?? scriptEnv(), stdio: ['ignore', out, out], timeout })
   if (log) fs.closeSync(out)
   return r.status === 0
 }
@@ -204,22 +205,86 @@ function findClaude() {
   }
   const home = os.homedir()
   const candidates = WIN
-    ? [process.env.VOICE_CLAUDE, path.join(home, '.local', 'bin', 'claude.exe'), fromShell()]
+    ? [process.env.VOICE_CLAUDE, path.join(home, '.local', 'bin', 'claude.exe'), path.join(HOME, 'bin', 'claude.exe'), fromShell()]
     : [process.env.VOICE_CLAUDE, path.join(home, '.local', 'bin', 'claude'), path.join(home, '.claude', 'local', 'claude'), fromShell(), '/opt/homebrew/bin/claude', '/usr/local/bin/claude']
   return candidates.find((c) => c && fs.existsSync(c) && works(c)) ?? ''
 }
 
-function ensureClaude() {
+async function ensureClaude() {
   let claude = findClaude()
   if (!claude) {
     say("Installing Claude Code's command-line tool (Underboss's background helper runs on it)…")
     // Anthropic's installers put it in ~/.local/bin (claude.exe on Windows); neither needs admin.
-    if (WIN) run('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', 'irm https://claude.ai/install.ps1 | iex'], { cwd: os.homedir() })
-    else run('/bin/bash', ['-c', 'curl -fsSL https://claude.ai/install.sh | bash'], { cwd: os.homedir() })
+    if (WIN) await installClaudeWindows()
+    else run('/bin/bash', ['-c', 'curl -fsSL https://claude.ai/install.sh | bash'], { cwd: os.homedir(), timeout: 15 * 60_000 })
     claude = findClaude()
     if (!claude) fail("Couldn't install Claude Code's command-line tool. See https://code.claude.com/docs/en/setup")
   }
   return claude
+}
+
+/**
+ * Claude Code on Windows, as Underboss's own copy in ~/.voice/bin (like its Node and cloudflared): the latest version
+ * and its SHA-256 from Anthropic's release manifest, the same files install.ps1 uses, downloaded and checked by Node.
+ * Not install.ps1 (2026-12-11, Menawer's PC, a network with only local IPv6 addresses): Windows PowerShell took
+ * minutes over the 300 MB download, then `claude.exe install` couldn't fetch its version list ("Failed to fetch
+ * version … after 3 attempts") and failed, while Node fetched the same file in 11 s.
+ */
+async function installClaudeWindows() {
+  const base = 'https://downloads.claude.ai/claude-code-releases'
+  const platform = process.arch === 'arm64' ? 'win32-arm64' : 'win32-x64'
+  const get = async (url) => {
+    const res = await fetch(url, { signal: AbortSignal.timeout(60_000) })
+    if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`)
+    return res.text()
+  }
+  try {
+    const version = (await get(`${base}/latest`)).trim()
+    if (!/^\d+\.\d+\.\d+/.test(version)) throw new Error("downloads.claude.ai didn't answer with a version (is it reachable from here?)")
+    const checksum = JSON.parse(await get(`${base}/${version}/manifest.json`))?.platforms?.[platform]?.checksum
+    if (!checksum) throw new Error(`no ${platform} build in Claude Code ${version}'s manifest`)
+    const dir = path.join(HOME, 'bin')
+    fs.mkdirSync(dir, { recursive: true })
+    const exe = path.join(dir, 'claude.exe')
+    const part = `${exe}.download`
+    say(`Downloading Claude Code ${version} (about 300 MB)…`)
+    await downloadWatched(`${base}/${version}/${platform}/claude.exe`, part)
+    const actual = createHash('sha256').update(fs.readFileSync(part)).digest('hex')
+    if (actual !== String(checksum).toLowerCase()) {
+      fs.rmSync(part, { force: true })
+      throw new Error("the download didn't match Claude Code's published checksum")
+    }
+    fs.renameSync(part, exe)
+    if (!works(exe)) throw new Error(`${exe} was downloaded but won't run`)
+    ok(`Claude Code ${version} ready`)
+  } catch (e) {
+    fail(`Couldn't install Claude Code's command-line tool: ${e.message}. See https://code.claude.com/docs/en/setup`)
+  }
+}
+
+/** A big download to a file, given up when nothing arrives for a minute (rather than hanging the setup). */
+async function downloadWatched(url, dest) {
+  const ac = new AbortController()
+  let timer = setTimeout(() => ac.abort(), 60_000)
+  try {
+    const res = await fetch(url, { redirect: 'follow', signal: ac.signal })
+    if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`)
+    const out = fs.createWriteStream(dest)
+    try {
+      for await (const chunk of res.body) {
+        clearTimeout(timer)
+        timer = setTimeout(() => ac.abort(), 60_000)
+        if (!out.write(chunk)) await new Promise((r) => out.once('drain', r))
+      }
+    } finally {
+      await new Promise((r) => out.end(r))
+    }
+  } catch (e) {
+    fs.rmSync(dest, { force: true })
+    throw ac.signal.aborted ? new Error(`the download of ${url} stopped (nothing arrived for a minute)`) : e
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /**
@@ -438,6 +503,22 @@ async function page({ open = flag('--open') } = {}) {
 // Commands
 
 /** One install or update at a time (two at once would build into the same folder). */
+// A setup that has held the lock this long is stuck (a whole first setup takes about 5 minutes): a new one stops it
+// and carries on (2026-12-11: one hung on a download on Menawer's PC, and "try again" would have been refused).
+const STUCK_INSTALL_MS = 15 * 60_000
+
+/** The command line of a running process, or '' (gone, or can't tell). */
+function commandOf(pid) {
+  try {
+    if (WIN) {
+      return execFileSync('powershell.exe', ['-NoProfile', '-Command', `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`], { encoding: 'utf8', timeout: 20_000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+    }
+    return execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+  } catch {
+    return ''
+  }
+}
+
 function lockInstall() {
   const lock = path.join(HOME, 'install.lock')
   fs.mkdirSync(HOME, { recursive: true })
@@ -445,9 +526,19 @@ function lockInstall() {
     const pid = Number(fs.readFileSync(lock, 'utf8'))
     if (pid && pid !== process.pid) {
       process.kill(pid, 0) // throws when that install is gone
-      fail('Underboss is already being set up or updated on this computer. Wait for that to finish, then try again.')
+      const age = Date.now() - fs.statSync(lock).mtimeMs
+      // Only ever stop a process that really is an Underboss setup (a process id can be reused).
+      if (age > STUCK_INSTALL_MS && /voice\.mjs/.test(commandOf(pid))) {
+        say(`An earlier setup has been stuck for ${Math.round(age / 60_000)} minutes; stopping it and starting again…`)
+        if (WIN) spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
+        else process.kill(pid, 'SIGTERM')
+      } else {
+        fail('Underboss is already being set up or updated on this computer. Wait for that to finish, then try again.')
+      }
     }
-  } catch {}
+  } catch (e) {
+    if (e?.code === 'UB_FAIL') throw e
+  }
   fs.writeFileSync(lock, String(process.pid))
   process.on('exit', () => fs.rmSync(lock, { force: true }))
 }
@@ -459,7 +550,7 @@ async function install({ updating = false } = {}) {
   fs.mkdirSync(LOGS, { recursive: true })
   const previous = readConfig() ?? {}
   const cloudflared = await ensureCloudflared()
-  const claude = ensureClaude()
+  const claude = await ensureClaude()
   const config = {
     ...DEFAULT_LABELS,
     ...previous,
