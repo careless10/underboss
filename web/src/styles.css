@@ -959,3 +959,6 @@ button:disabled { opacity: 0.5; }
 .login-hat { background: #0d0d0f; border-radius: 16px; }
 .login-hat svg { width: 46px; height: 24px; }
 .button-link.secondary { background: var(--surface-2); color: var(--text); border: 1px solid var(--line); }
+
+/* iPhone / Android on the page the computer's QR opens (Login.tsx, 2026-12-12) */
+.login-choice { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }

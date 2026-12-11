@@ -11,8 +11,10 @@ export function pairingFromUrl(): string | null {
   return /^[a-z0-9]{5,}$/i.test(code.replace(/[^a-z0-9]/gi, '')) ? code : null
 }
 
-/** Where someone without the app gets it (underbossai.com). */
-const GET_APP = 'https://underbossai.com/app'
+/** Where someone without the app gets it (underbossai.com; Menawer, 2026-12-12: the page the computer's QR opens is
+ *  where people pick iPhone or Android). Android is the APK itself (no Google Play); iPhone is TestFlight. */
+const IPHONE_APP = 'https://underbossai.com/app/iphone'
+const ANDROID_APK = 'https://underbossai.com/underboss.apk'
 const isAndroid = () => /Android/i.test(navigator.userAgent)
 const Hat = () => (
   <svg viewBox="180 350 664 310" aria-hidden>
@@ -61,13 +63,16 @@ export default function Login({ onDone }: { onDone: () => void }) {
   // Android: an intent link opens the app, or goes to the get-the-app page when it isn't installed. iPhone: the
   // app's own link (Safari asks "Open in Underboss?"); when the app is installed, iOS usually opens it straight
   // from the QR (universal link) and this page never shows.
+  // Not installed on Android: Chrome comes back to this page with ?noapp, which then offers the download.
+  const noApp = new URLSearchParams(location.search).has('noapp')
+  const back = `${location.origin}/pair?noapp=1${location.hash}`
   const appLink = isAndroid()
-    ? `intent://${query}#Intent;scheme=${scheme};S.browser_fallback_url=${encodeURIComponent(GET_APP)};end`
+    ? `intent://${query}#Intent;scheme=${scheme};S.browser_fallback_url=${encodeURIComponent(back)};end`
     : `${scheme}://${query}`
   // From a QR on Android, go straight in (the fallback covers "not installed"). Not on iPhone: Safari shows an
   // error box for a link no installed app takes.
   useEffect(() => {
-    if (fromQr && isAndroid()) location.href = appLink
+    if (fromQr && isAndroid() && !noApp) location.href = appLink
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   const ready = code.replace(/[^a-z0-9]/gi, '').length >= 5 // 5-letter codes since 2026-12-11
@@ -80,14 +85,23 @@ export default function Login({ onDone }: { onDone: () => void }) {
       <h1>Underboss</h1>
       {fromQr ? (
         <>
-          <p>Open the Underboss app to connect this phone.</p>
-          <a className="button-link" href={appLink}>
-            Open Underboss
-          </a>
-          <a className="button-link secondary" href={GET_APP}>
-            Get the app
-          </a>
-          <p className="login-hint">Next time, scan the code from inside the app: tap Scan QR code.</p>
+          <p>{noApp ? "Underboss isn't on this phone yet. Get it here:" : 'Open the Underboss app to connect this phone.'}</p>
+          {noApp ? null : (
+            <a className="button-link" href={appLink}>
+              Open Underboss
+            </a>
+          )}
+          {noApp ? null : <p className="login-hint">No app yet? Get it for your phone:</p>}
+          <div className="login-choice">
+            {(isAndroid() ? ['android', 'iphone'] : ['iphone', 'android']).map((p, i) => (
+              <a key={p} className={`button-link${noApp && i === 0 ? '' : ' secondary'}`} href={p === 'android' ? ANDROID_APK : IPHONE_APP}>
+                {p === 'android' ? 'Android' : 'iPhone'}
+              </a>
+            ))}
+          </div>
+          <p className="login-hint">
+            Android downloads the app here (not from Google Play): open the file and allow the install. iPhone gets it from Apple's TestFlight. Then open Underboss and tap <b>Scan QR code</b>.
+          </p>
         </>
       ) : (
         <>
