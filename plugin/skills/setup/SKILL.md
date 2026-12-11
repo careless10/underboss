@@ -18,7 +18,7 @@ The invite code they typed after the command, if any: `$ARGUMENTS`
 
 2. It opens the Underboss page, http://127.0.0.1:4777, in their browser. In the Claude desktop app they can also open it in the Browser pane (Cmd+Shift+B). Tell them, in a few short lines:
    - **Invite code:** with `--code` the page fills it in and connects by itself; otherwise they type the code from their invite page (like `K7P-4QX`). Connecting gives this computer its own address, `<their name>.underbossai.com`.
-   - **Gemini key:** the page links to aistudio.google.com/apikey; paste the key on the page.
+   - **Gemini key:** usually not needed: when the Underboss server provides the voice, this step shows "Included" and the voice is billed to their Underboss voice credit (they see it on their invite page). Otherwise the page links to aistudio.google.com/apikey; paste the key on the page.
    - **Phone:** the page then starts Underboss by itself and shows a QR code. They scan it with the iPhone's camera and tap **Open in Underboss** (the Underboss app comes from TestFlight).
    - When the phone has signed in, the page turns into Underboss's status page.
 

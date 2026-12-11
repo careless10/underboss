@@ -105,7 +105,10 @@ async function status() {
   const origin = envValue('PUBLIC_ORIGIN')
   const bridge = practice || (await answers(bridgeUrl('/healthz'), 4000))
   const service = practice || !MANAGER ? null : serviceLoaded()
-  const s = { practice, managed: Boolean(MANAGER), origin, invite: /^https:\/\//.test(origin), gemini: envValue('GEMINI_API_KEY').length > 0, bridge, service, starting: Boolean(starting), startError }
+  // Voice credit (2026-12-11): join.mjs wrote the Underboss relay settings, so speech runs on the Underboss server
+  // and no key of their own is needed (the relay settings take over every Gemini and OpenAI call).
+  const credit = envValue('VOICE_RELAY_URL').length > 0 && envValue('VOICE_RELAY_TOKEN').length > 0
+  const s = { practice, managed: Boolean(MANAGER), origin, invite: /^https:\/\//.test(origin), gemini: credit || envValue('GEMINI_API_KEY').length > 0, credit, bridge, service, starting: Boolean(starting), startError }
   if (practice || !bridge) return s
   const [remote, local] = await Promise.all([origin ? answers(`${origin}/healthz`, 5000) : false, bridgeStatus()])
   return { ...s, remote, coordinator: local?.coordinator?.status ?? 'unknown', paired: local?.paired ?? { count: 0, lastAt: null }, claude: claudeStatus() }
@@ -225,8 +228,8 @@ code{font:600 18px ui-monospace,Menlo,Consolas,monospace;letter-spacing:.03em}.c
 <input id="invite" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="K7P-4QX"><button id="b1">Connect</button><div class="err" id="e1"></div></div></section>
 
 <section class="step" id="s2"><div class="head"><div class="num">2</div><h2>Gemini key</h2><span class="state"></span></div>
-<div class="body"><p>Open <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>, click <b>Create API key</b>, copy it and paste it here. It's checked with Google, then saved only on this computer.</p>
-<input id="key" type="password" autocomplete="off" placeholder="AIza…"><button id="b2">Save key</button><div class="err" id="e2"></div></div></section>
+<div class="body"><p id="credit" hidden>Not needed: voice, speech and transcription run on the Underboss server and use your Underboss voice credit. You can see it on your invite page.</p><div id="ownkey"><p>Open <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>, click <b>Create API key</b>, copy it and paste it here. It's checked with Google, then saved only on this computer.</p>
+<input id="key" type="password" autocomplete="off" placeholder="AIza…"><button id="b2">Save key</button><div class="err" id="e2"></div></div></div></section>
 
 <section class="step" id="s3"><div class="head"><div class="num">3</div><h2>Connect your phone</h2><span class="state"></span></div>
 <div class="body"><p id="wait">Starting Underboss on this computer…</p><button id="bstart" hidden>Try again</button>
@@ -273,7 +276,7 @@ async function refresh(){
     if(!pair||$('dash').hidden===false){$('setup').hidden=true;$('dash').hidden=false;dash();return}
   }
   mark('s1',st.invite?'done':'open',st.invite?st.origin.replace('https://',''):'');
-  mark('s2',st.gemini?'done':st.invite?'open':'locked',st.gemini?'Saved':'');
+  mark('s2',st.gemini?'done':st.invite?'open':'locked',st.credit?'Included':st.gemini?'Saved':'');$('credit').hidden=!st.credit;$('ownkey').hidden=!!st.credit;
   const ready=st.invite&&st.gemini;mark('s3',ready?'open':'locked',ready&&!st.bridge?'Starting…':'');
   $('wait').hidden=!ready||(st.bridge&&pair);$('bstart').hidden=!(ready&&!st.bridge&&st.startError);
   $('wait').textContent=st.bridge?'Making your sign-in code…':st.startError?st.startError:st.managed?'Starting Underboss on this computer… (about a minute)':'Starting Underboss on this computer… (Claude is doing this in the chat.)';

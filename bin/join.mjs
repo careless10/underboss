@@ -109,7 +109,27 @@ const fromUnderboss = async (raw) => {
 
   const a = await call('/api/me/address', { port }, token)
   if (!a.body.tunnelToken) throw new Error(a.status === 503 ? "Underboss can't make addresses right now. Try again later." : "Making this computer's address failed. Try again in a minute.")
-  return { o: a.body.origin, t: a.body.tunnelToken, p: port }
+  // Voice credit (2026-12-11): this computer's token for the Underboss relay (relay.underbossai.com), which holds the
+  // Gemini and OpenAI keys and bills the account's prepaid credit. Used only when the relay can serve Gemini now;
+  // otherwise the setup page asks for their own key, as before. A new token replaces this account's previous one.
+  let voice = { off: 'unavailable' }
+  try {
+    const v = await call('/api/me/voice', { label: process.platform === 'win32' ? 'windows' : 'mac' }, token)
+    const ok = /^https:\/\/[^/\s]+$/.test(v.body.relayUrl ?? '') && /^vbr1_[A-Za-z0-9_-]{20,200}$/.test(v.body.token ?? '')
+    if (ok && v.body.ready?.gemini) voice = { url: v.body.relayUrl, token: v.body.token, balance: v.body.balance, minutes: v.body.minutesLeft }
+    else if (ok) voice = { off: 'not_ready' }
+  } catch {}
+  return { o: a.body.origin, t: a.body.tunnelToken, p: port, voice }
+}
+
+// The relay lines in server/.env (readable by this user only), as bin/set-relay.mjs writes them.
+function writeRelay(url, relayToken) {
+  const envFile = path.join(root, 'server', '.env')
+  const keys = ['VOICE_RELAY_URL', 'VOICE_RELAY_TOKEN']
+  const lines = (fs.existsSync(envFile) ? fs.readFileSync(envFile, 'utf8').split('\n') : []).filter((l) => !keys.some((k) => l.startsWith(`${k}=`)))
+  lines.push(`VOICE_RELAY_URL=${url}`, `VOICE_RELAY_TOKEN=${relayToken}`)
+  fs.writeFileSync(envFile, lines.join('\n').replace(/\n*$/, '\n'), { mode: 0o600 })
+  fs.chmodSync(envFile, 0o600)
 }
 
 let invite
@@ -208,4 +228,8 @@ if (!dryRun && !plugin && process.platform === 'win32') {
 const setupArgs = ['--origin', invite.o, ...(invite.p ? ['--port', String(invite.p)] : []), ...(invite.a ? ['--app', invite.a] : [])]
 execFileSync(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), 'setup.mjs'), ...setupArgs], { stdio: 'inherit', env: process.env })
 console.log(dryRun ? `✓ Practice mode: invite code is valid for ${invite.o} (no tunnel started)` : `✓ Tunnel running. This bridge's address is ${invite.o}`)
+if (invite.voice?.token && !dryRun) {
+  writeRelay(invite.voice.url, invite.voice.token)
+  console.log(`✓ Voice included: ${invite.voice.balance} of voice credit (about ${invite.voice.minutes} minutes of talking). No Gemini key needed.`)
+} else if (invite.voice?.off === 'not_ready') console.log("Voice credit isn't switched on yet on the Underboss server: paste your own Gemini key on the setup page for now.")
 if (!plugin) console.log('Restart the bridge to use it: node bin/install-service.mjs')
