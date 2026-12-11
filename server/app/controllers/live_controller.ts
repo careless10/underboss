@@ -65,7 +65,7 @@ export default class LiveController {
   }
 
   async status() {
-    return { live: live.status, voices: LIVE_VOICES, gVoices: LIVEG_VOICES, gDefault: env.get('LIVEG_VOICE') || 'Kore' }
+    return { live: live.status, voices: LIVE_VOICES, gVoices: LIVEG_VOICES, gDefault: env.get('LIVEG_VOICE') || 'Charon' }
   }
 
   /** POST /api/liveg/ticket → one-time ticket for the Live G WebSocket (60 s). */

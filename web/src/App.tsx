@@ -776,7 +776,7 @@ function VoiceApp({ onSignedOut }: { onSignedOut: () => void }) {
           picker={{
             label: 'Voice',
             value: settings.liveGVoice,
-            fallback: 'Kore',
+            fallback: 'Charon',
             options: voiceLists.liveg,
             onChange: (v) => updateSettings({ liveGVoice: v }),
           }}

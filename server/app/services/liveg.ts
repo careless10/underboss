@@ -627,7 +627,7 @@ export class Relay {
 
   constructor(phone: WebSocket, voice: string | null) {
     this.#phone = phone
-    this.voice = voice && (LIVEG_VOICES as readonly string[]).includes(voice) ? voice : env.get('LIVEG_VOICE') || 'Kore'
+    this.voice = voice && (LIVEG_VOICES as readonly string[]).includes(voice) ? voice : env.get('LIVEG_VOICE') || 'Charon'
     conversation.relay?.close('replaced')
     conversation.relay = this
     conversation.lastActivity = Date.now() // a new call starts its own silence timer
