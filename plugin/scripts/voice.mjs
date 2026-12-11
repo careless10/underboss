@@ -5,6 +5,8 @@
 //
 //   install [--source <folder>]   copy the bridge into ~/.voice/bridge, build it, get cloudflared and
 //                                 Claude Code's command, then open the Underboss page (invite, key, QR)
+//           [--add-plugin]        also add the Underboss plugin to Claude for the whole account (the invite
+//                                 page's "Open in Claude" message runs install from a clone in ~/.voice/src)
 //   page [--open] [--code CODE]   start the Underboss page (setup until done, then status and pairing);
 //                                 --code (also on install) fills in the underbossai.com invite code
 //   start                         start the bridge as a background service (the page does this)
@@ -218,6 +220,52 @@ function ensureClaude() {
     if (!claude) fail("Couldn't install Claude Code's command-line tool. See https://code.claude.com/docs/en/setup")
   }
   return claude
+}
+
+/**
+ * `install --add-plugin` (2026-12-11; Menawer by voice: "anything Claude can do for them, let Claude do it"): the
+ * invite page's "Open in Claude" message has Claude clone the repo into ~/.voice/src and run this from there, so the
+ * person never adds the plugin by hand. Here it's added for their whole Claude account (the desktop app and the
+ * terminal share it), so its hooks (permission prompts to the phone, restarting Underboss) and its commands work in
+ * every new session. Only on that flag: a folder marketplace (this repo on Menawer's Mac) must never get a second,
+ * user-wide copy next to its project one.
+ */
+/**
+ * The person's own Underboss folder, ~/Underboss (2026-12-11; Menawer by voice: "the project folder must not be on the
+ * Desktop: macOS protects it and its files can't be shown on the phone; don't make them choose a folder, give them a
+ * ready one"). Their home folder isn't protected on a Mac (Desktop, Documents and Downloads are). The Underboss page
+ * ends with a button that opens a Claude session in it. Never touches what's already there.
+ */
+function workFolder() {
+  const dir = path.join(os.homedir(), 'Underboss')
+  try {
+    fs.mkdirSync(dir, { recursive: true })
+    const readme = path.join(dir, 'README.md')
+    if (!fs.existsSync(readme))
+      fs.writeFileSync(
+        readme,
+        '# Your Underboss folder\n\nStart your Claude sessions here (in the Claude app: Code, then this folder). Files Claude makes here can be shown on your phone.\nFolders like Desktop, Documents and Downloads are protected by your computer, so files there can\'t be.\n'
+      )
+    ok(`your Underboss folder: ${dir}`)
+  } catch (e) {
+    console.log(`! Couldn't make ${dir}: ${e.message}`)
+  }
+}
+
+function ensurePlugin(claude, source) {
+  const name = pluginName()
+  try {
+    const list = JSON.parse(execFileSync(claude, ['plugin', 'list', '--json'], { encoding: 'utf8', timeout: 60_000, windowsHide: true, cwd: os.homedir(), stdio: ['ignore', 'pipe', 'ignore'] }))
+    if (Array.isArray(list) && list.some((p) => String(p?.id ?? '').startsWith(`${name}@`))) return ok('the Underboss plugin is already in Claude')
+  } catch {}
+  let repo = 'careless10/underboss'
+  try {
+    const url = execFileSync('git', ['-C', source, 'remote', 'get-url', 'origin'], { encoding: 'utf8', timeout: 10_000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+    repo = url.match(/github\.com[/:]([\w.-]+\/[\w.-]+?)(?:\.git)?$/)?.[1] ?? (url || repo)
+  } catch {}
+  say('Adding the Underboss plugin to Claude, for your whole account…')
+  if (run(claude, ['plugin', 'install', name, '--marketplace', repo, '--scope', 'user'], { quiet: true, cwd: os.homedir(), env: process.env })) ok('Underboss plugin added to Claude (new sessions get it)')
+  else console.log(`! Couldn't add the Underboss plugin to Claude by itself. Underboss still works; to add it later, ask Claude: "claude plugin install ${name} --marketplace ${repo}".`)
 }
 
 function claudeSignedIn(claude) {
@@ -448,10 +496,13 @@ async function install({ updating = false } = {}) {
   for (const script of ['get-smart-turn.mjs', 'get-silero-vad.mjs']) {
     if (!run(NODE, [path.join(BRIDGE, 'bin', script)], { log })) console.log(`! ${script} failed (optional; see ${log})`)
   }
-  if (!claudeSignedIn(claude)) {
+  if (flag('--add-plugin')) ensurePlugin(claude, source)
+  const signedIn = claudeSignedIn(claude)
+  if (!signedIn) {
     console.log(`! Claude Code's command-line tool isn't signed in. Underboss's helper needs it: open the Underboss page for the one step.`)
   }
   ok(`Underboss ${pluginVersion()} installed in ${HOME}`)
+  workFolder()
 
   const connected = /^https:\/\//.test(envValue('PUBLIC_ORIGIN')) && voiceReady()
   if (connected && serviceMade(config.label)) {
@@ -465,8 +516,16 @@ async function install({ updating = false } = {}) {
   // yet) opens it for the next steps; an update just brings the status page back.
   const pageWasUp = await pageUp()
   if (fs.existsSync(path.join(HOME, 'page.pid'))) stopPage()
-  if (!updating || !connected) await page({ open: !flag('--no-open') })
-  else if (pageWasUp) await page({ open: false })
+  if (!updating || !connected) {
+    await page({ open: !flag('--no-open') })
+    // The last lines are what Claude passes on in the chat, so they say plainly what the person does next.
+    if (!connected) {
+      console.log('')
+      console.log('Next: the Underboss page is open in your browser. Follow it there, one step at a time:')
+      console.log(`  • it connects your invite by itself${signedIn ? '' : '\n  • it asks you to sign in to Claude once (click "Sign in to Claude", then "Authorize")'}`)
+      console.log('  • then it shows a QR code: on your phone, open the Underboss app, tap "Scan QR code" and point it at the screen.')
+    }
+  } else if (pageWasUp) await page({ open: false })
 }
 
 async function status() {

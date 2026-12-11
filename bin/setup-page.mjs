@@ -25,6 +25,11 @@ import { bridgeUrl } from './port.mjs'
 const bin = path.dirname(fileURLToPath(import.meta.url))
 const practice = process.argv.includes('--practice')
 const root = practice ? fs.mkdtempSync(path.join(os.tmpdir(), 'voice-setup-practice-')) : path.resolve(bin, '..')
+if (practice) {
+  // join.mjs's localize step rewrites the coordinator's instructions, so the scratch folder needs a copy.
+  fs.mkdirSync(path.join(root, 'coordinator'), { recursive: true })
+  fs.copyFileSync(path.join(bin, '..', 'coordinator', 'VOICE_COORDINATOR.md'), path.join(root, 'coordinator', 'VOICE_COORDINATOR.md'))
+}
 const PORT = Number(process.env.VOICE_SETUP_PORT ?? 4777)
 const MANAGER = process.env.VOICE_MANAGER ?? ''
 
@@ -71,8 +76,12 @@ async function bridgeStatus() {
 }
 // Claude Code's command-line tool, which the coordinator runs on: found and signed in?
 let claudeCache = { at: 0, value: null }
+let loginAt = 0 // "Sign in to Claude" was clicked: look again every few seconds for 5 minutes
+let practiceSignedIn = false
 function claudeStatus() {
-  if (Date.now() - claudeCache.at < 30_000) return claudeCache.value
+  if (practice) return { found: true, signedIn: practiceSignedIn }
+  const fresh = Date.now() - loginAt < 300_000 ? 4000 : 30_000
+  if (claudeCache.value && Date.now() - claudeCache.at < fresh) return claudeCache.value
   const bin = envValue('CLAUDE_BIN')
   let value = { found: false, signedIn: false }
   if (bin && fs.existsSync(bin)) {
@@ -109,6 +118,18 @@ function serviceLoaded() {
     return false
   }
 }
+// Their own Underboss folder, outside the protected Desktop / Documents / Downloads (voice.mjs workFolder()). The last
+// step opens a Claude session in it: Claude desktop's link takes a full path, which only this page (on their computer)
+// knows, so the website's walkthrough can't do this part.
+const FOLDER = practice ? path.join(root, 'Underboss') : path.join(os.homedir(), 'Underboss')
+function folderInfo() {
+  try {
+    fs.mkdirSync(FOLDER, { recursive: true })
+  } catch {}
+  const shown = practice ? FOLDER : FOLDER.replace(os.homedir(), process.platform === 'win32' ? '%USERPROFILE%' : '~')
+  return { path: FOLDER, shown, link: `claude://code/new?folder=${encodeURIComponent(FOLDER)}` }
+}
+
 let starting = null // the service is being started from this page
 let startError = ''
 async function status() {
@@ -118,10 +139,10 @@ async function status() {
   // Voice credit (2026-12-11): join.mjs wrote the Underboss relay settings, so speech runs on the Underboss server
   // and no key of their own is needed (the relay settings take over every Gemini and OpenAI call).
   const credit = envValue('VOICE_RELAY_URL').length > 0 && envValue('VOICE_RELAY_TOKEN').length > 0
-  const s = { practice, managed: Boolean(MANAGER), origin, invite: /^https:\/\//.test(origin), gemini: credit || envValue('GEMINI_API_KEY').length > 0, credit, bridge, service, starting: Boolean(starting), startError }
+  const s = { practice, managed: Boolean(MANAGER), origin, invite: /^https:\/\//.test(origin), gemini: credit || envValue('GEMINI_API_KEY').length > 0, credit, bridge, service, starting: Boolean(starting), startError, claude: claudeStatus(), folder: folderInfo() }
   if (practice || !bridge) return s
   const [remote, local] = await Promise.all([origin ? answers(`${origin}/healthz`, 5000) : false, bridgeStatus()])
-  return { ...s, remote, coordinator: local?.coordinator?.status ?? 'unknown', paired: local?.paired ?? { count: 0, lastAt: null }, claude: claudeStatus() }
+  return { ...s, remote, coordinator: local?.coordinator?.status ?? 'unknown', paired: local?.paired ?? { count: 0, lastAt: null } }
 }
 
 // The plugin's manager starts the background service (LaunchAgent) and waits for it to answer.
@@ -183,12 +204,17 @@ const server = http.createServer(async (req, res) => {
     return send(202, { ok: true })
   }
   if (req.url === '/api/claude-login') {
+    if (practice) {
+      setTimeout(() => (practiceSignedIn = true), 4000)
+      return send(202, { ok: true })
+    }
     // Claude Code's own sign-in (it opens the browser); the coordinator runs on it.
     const bin = envValue('CLAUDE_BIN')
     if (!bin || !fs.existsSync(bin)) return send(400, { error: "Claude Code's command-line tool isn't installed. Run the Underboss setup again." })
     const child = spawn(bin, ['auth', 'login'], { env: process.env, detached: true, stdio: 'ignore', windowsHide: true })
     child.unref()
     claudeCache.at = 0
+    loginAt = Date.now()
     return send(202, { ok: true })
   }
   if (req.url === '/api/pair') {
@@ -209,101 +235,175 @@ server.on('error', (e) => {
   process.exit(1)
 })
 
-const PAGE = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+// The page itself (2026-12-11; Menawer by voice: "guide them one step at a time, with a picture of where to click and a
+// small animation"). Same look as underbossai.com (dark, never red). One step shows at a time; finished ones fold into a
+// line with a tick. Steps: invite (filled in from ?code=), voice (included with credit), Claude's sign-in for the
+// helper (only when it's needed), the phone. Then the status page, with the button that opens their Underboss folder.
+// No template placeholders or backticks below: this whole page is one template string.
+const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Underboss</title><style>
-:root{color-scheme:light dark;--bg:#f5f5f7;--card:#fff;--text:#111;--muted:#6e6e73;--line:#e5e5ea;--accent:#000;--ink:#fff;--ok:#1f9d55;--bad:#d70015;--warn:#b25000}
-@media (prefers-color-scheme:dark){:root{--bg:#000;--card:#1c1c1e;--text:#f5f5f7;--muted:#98989d;--line:#2c2c2e;--accent:#fff;--ink:#000;--ok:#30d158;--bad:#ff453a;--warn:#ff9f0a}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 -apple-system,system-ui,"Segoe UI",sans-serif}
-main{max-width:520px;margin:0 auto;padding:32px 16px 48px}h1{font-size:28px;margin:0 0 4px}.sub{color:var(--muted);margin:0 0 24px}
-.practice{background:#ffcc00;color:#000;border-radius:10px;padding:8px 12px;margin-bottom:16px;font-size:14px}
-.step{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px;margin-bottom:12px}
-.head{display:flex;align-items:center;gap:12px}.num{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:14px;border:1.5px solid var(--muted);color:var(--muted);flex:none}
-.done .num{background:var(--ok);border-color:var(--ok);color:#fff}.head h2{font-size:17px;margin:0;flex:1}.state{font-size:13px;color:var(--muted)}
-.body{margin-top:12px}.body p{margin:0 0 10px;color:var(--muted);font-size:15px}.locked .body{display:none}.done .body{display:none}
+:root{color-scheme:dark;--bg:#0d0d0f;--surface:#17171b;--text:#ece9e2;--muted:#a7a39b;--line:#2a2a2f;--acc:#9db0d3;--ink:#0d0d0f;--ok:#7fc49a;--warn:#e0b45c;--bad:#e0a35c}
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:var(--bg);color:var(--text);font:17px/1.55 Figtree,system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:560px;margin:0 auto;padding:28px 18px 56px}
+.brand{display:flex;align-items:center;gap:10px;font:700 22px "Bodoni Moda",Didot,"Bodoni 72",Georgia,serif;margin-bottom:22px}
+h1{font:700 38px/1.1 "Bodoni Moda",Didot,"Bodoni 72",Georgia,serif;margin:0 0 6px}.sub{color:var(--muted);margin:0 0 18px}
+.practice{background:#2b2a1d;color:#f0e2a8;border:1px solid #57502a;border-radius:10px;padding:8px 12px;margin-bottom:16px;font-size:14px}
+.dots{display:flex;gap:6px;margin:0 0 14px}.dots span{width:34px;height:5px;border-radius:3px;background:var(--line)}.dots span.done{background:#56627a}.dots span.on{background:var(--acc)}
+.step{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:16px 18px;margin-bottom:10px}
+.step.locked{display:none}.step.done{padding:10px 18px}.step.done .body{display:none}
+.head{display:flex;align-items:center;gap:12px}.num{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:13px;border:1.5px solid var(--muted);color:var(--muted);flex:none}
+.open .num{border-color:var(--acc);color:var(--acc)}.done .num{background:var(--ok);border-color:var(--ok);color:var(--ink)}.done .num::after{content:"\\2713"}.done .num b{display:none}
+.head h2{font:700 24px/1.2 "Bodoni Moda",Didot,"Bodoni 72",Georgia,serif;margin:0;flex:1}.done .head h2{font:600 16px Figtree,system-ui,sans-serif;color:var(--muted)}.state{font-size:13px;color:var(--muted)}
+.body{margin-top:12px}.body p{margin:0 0 10px;color:var(--muted)}.body p b,.body li b{color:var(--text)}
 input{width:100%;font:inherit;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--text)}
-button{margin-top:10px;width:100%;font:inherit;font-weight:600;padding:12px;border:0;border-radius:12px;background:var(--accent);color:var(--ink);cursor:pointer}
-button.quiet{background:transparent;color:var(--text);border:1px solid var(--line)}
-button:disabled{opacity:.5;cursor:default}.err{color:var(--bad);font-size:14px;margin-top:8px}a{color:inherit}
-.qr{background:#fff;border-radius:16px;padding:14px;width:min(300px,80vw);margin:6px auto 12px}.qr svg{display:block;width:100%;height:auto}
-code{font:600 18px ui-monospace,Menlo,Consolas,monospace;letter-spacing:.03em}.center{text-align:center}
+button,.btn{display:block;text-align:center;text-decoration:none;margin-top:10px;width:100%;font:inherit;font-weight:700;padding:13px;border:0;border-radius:999px;background:var(--acc);color:var(--ink);cursor:pointer}
+button.quiet,.btn.quiet{background:transparent;color:var(--acc);border:1px solid var(--line);font-weight:600}
+button:disabled{opacity:.5;cursor:default}.err{color:var(--bad);font-size:15px;margin-top:8px}a{color:var(--acc)}
+.qr{background:#fff;border-radius:16px;padding:14px;width:min(280px,80vw);margin:6px auto 12px}.qr svg{display:block;width:100%;height:auto}
+code{font:600 20px ui-monospace,Menlo,Consolas,monospace;letter-spacing:.04em;color:var(--text)}.center{text-align:center}
 .big{display:flex;align-items:center;gap:12px;margin-bottom:6px}.dot{width:14px;height:14px;border-radius:50%;background:var(--muted);flex:none}
-.dot.ok{background:var(--ok)}.dot.bad{background:var(--bad)}.dot.warn{background:var(--warn)}.big h2{margin:0;font-size:22px}
+.dot.ok{background:var(--ok)}.dot.bad{background:var(--bad)}.dot.warn{background:var(--warn)}.big h2{margin:0;font:700 26px "Bodoni Moda",Didot,Georgia,serif}
 .row{display:flex;gap:10px;align-items:flex-start;padding:10px 0;border-top:1px solid var(--line)}.row:first-child{border-top:0}
-.row .dot{margin-top:5px;width:10px;height:10px}.row b{display:block;font-weight:600}.row span{color:var(--muted);font-size:14px}
+.row .dot{margin-top:7px;width:10px;height:10px}.row b{display:block;font-weight:600}.row span{color:var(--muted);font-size:15px}
+.folder{border-color:var(--acc)}.folder h2{font:700 24px "Bodoni Moda",Didot,Georgia,serif;margin:0 0 6px}.folder p{color:var(--muted);margin:0 0 8px}
+.path{font:600 15px ui-monospace,Menlo,Consolas,monospace;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px 10px;display:inline-block}
+.art{margin:12px 0;border-radius:14px;background:#08080a;border:1px solid var(--line);overflow:hidden}.art svg{display:block;width:100%;height:auto}
+.art text{font-family:Figtree,system-ui,-apple-system,"Segoe UI",sans-serif}
+.g-cursor{animation:g-point 4.2s ease-in-out infinite}
+@keyframes g-point{0%{transform:translate(80px,70px);opacity:0}8%{opacity:1}42%{transform:translate(0,0)}48%{transform:translate(0,0) scale(.86)}54%,86%{transform:translate(0,0);opacity:1}100%{transform:translate(0,0);opacity:0}}
+.g-ripple{transform-box:fill-box;transform-origin:center;opacity:0;animation:g-ripple 4.2s ease-out infinite}
+@keyframes g-ripple{0%,47%{transform:scale(.3);opacity:0}50%{opacity:.95}78%,100%{transform:scale(1.7);opacity:0}}
+.g-halo{opacity:0;animation:g-halo 4.2s ease-in-out infinite}@keyframes g-halo{0%,38%{opacity:0}50%,84%{opacity:1}100%{opacity:0}}
+.g-beam{opacity:0;animation:g-beam 4.2s ease-in-out infinite}@keyframes g-beam{0%,55%{opacity:0}65%,90%{opacity:1}100%{opacity:0}}
+@media (prefers-reduced-motion:reduce){.art *{animation:none!important}.g-halo{opacity:1}}
 </style></head><body><main>
+<div class="brand"><svg width="34" height="20" viewBox="0 0 54 26" aria-hidden="true"><path d="M7 20l3-12c1-4 3.5-6 7-6 4.4 0 7.2 3.4 11.2 3.4S35 2 39.4 2c3.5 0 6 2 7 6l3 12z" fill="#c9a46e"/><rect x="2" y="21" width="50" height="5" rx="2.5" fill="#c9a46e"/></svg>Underboss</div>
 <div id="practice" class="practice" hidden>Practice mode: nothing real is changed.</div>
 <div id="setup">
-<h1>Set up Underboss</h1><p class="sub">A few steps. Your codes and key stay on this computer.</p>
+<h1>Almost there</h1><p class="sub">A few steps, one at a time. Your code and keys stay on this computer.</p>
+<div class="dots" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
 
-<section class="step" id="s1"><div class="head"><div class="num">1</div><h2>Invite code</h2><span class="state"></span></div>
+<section class="step" id="s1"><div class="head"><div class="num"><b>1</b></div><h2>Your invite</h2><span class="state"></span></div>
 <div class="body"><p>Type the invite code from your invite page (it looks like <b>K7P-4QX</b>).</p>
 <input id="invite" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="K7P-4QX"><button id="b1">Connect</button><div class="err" id="e1"></div></div></section>
 
-<section class="step" id="s2"><div class="head"><div class="num">2</div><h2>Gemini key</h2><span class="state"></span></div>
-<div class="body"><p id="credit" hidden>Not needed: voice, speech and transcription run on the Underboss server and use your Underboss voice credit. You can see it on your invite page.</p><div id="ownkey"><p>Open <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>, click <b>Create API key</b>, copy it and paste it here. It's checked with Google, then saved only on this computer.</p>
+<section class="step" id="s2"><div class="head"><div class="num"><b>2</b></div><h2>The voice</h2><span class="state"></span></div>
+<div class="body"><p id="credit" hidden>Included: the voice runs on the Underboss server, on your voice credit.</p><div id="ownkey"><p>Open <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>, click <b>Create API key</b>, copy it and paste it here. It's checked with Google, then saved only on this computer.</p>
 <input id="key" type="password" autocomplete="off" placeholder="AIza…"><button id="b2">Save key</button><div class="err" id="e2"></div></div></div></section>
 
-<section class="step" id="s3"><div class="head"><div class="num">3</div><h2>Connect your phone</h2><span class="state"></span></div>
+<section class="step" id="s3"><div class="head"><div class="num"><b>3</b></div><h2>Sign in to Claude</h2><span class="state"></span></div>
+<div class="body"><div id="login"><p>Underboss passes your words to Claude on this computer, so it needs your Claude sign-in once. Click the button: a Claude page opens in your browser. Click <b>Authorize</b> there, then come back to this page.</p>
+<figure class="art"><svg viewBox="0 0 480 300" role="img" aria-label="A Claude page in your browser: click Authorize" xmlns="http://www.w3.org/2000/svg">
+<rect x="10" y="10" width="460" height="280" rx="10" fill="#141418" stroke="#2e2e35"/><path d="M10 38V20a10 10 0 0 1 10-10h440a10 10 0 0 1 10 10v18z" fill="#1c1c21"/>
+<rect x="22" y="44" width="436" height="22" rx="11" fill="#1d1d23"/><text x="40" y="59" font-size="10.5" fill="#8d8a84">claude.ai/oauth/authorize</text>
+<circle cx="240" cy="104" r="16" fill="#d97757" fill-opacity=".85"/><text x="240" y="146" text-anchor="middle" font-size="15" font-weight="700" fill="#e9e6df">Claude Code would like to connect</text>
+<text x="240" y="166" text-anchor="middle" font-size="11" fill="#8d8a84">to your Claude account</text>
+<rect class="g-halo" x="156" y="186" width="168" height="44" rx="22" fill="none" stroke="#9db0d3" stroke-width="2.5"/>
+<rect x="160" y="190" width="160" height="36" rx="18" fill="#e9e6df"/><text x="240" y="213" text-anchor="middle" font-size="13" font-weight="700" fill="#111">Authorize</text>
+<circle class="g-ripple" cx="262" cy="208" r="15" fill="none" stroke="#9db0d3" stroke-width="3"/>
+<g transform="translate(262 208)"><g class="g-cursor"><path d="M0 0V21l5.2-4.6 3.6 8.1 4-1.8-3.6-7.9H16z" fill="#fff" stroke="#111" stroke-width="1.4" stroke-linejoin="round"/></g></g>
+</svg></figure>
+<button id="blogin1">Sign in to Claude</button><p id="loginwait" class="center" hidden>Waiting for you to click <b>Authorize</b> in the new tab…</p></div>
+<p id="noclaude" hidden>Claude's command-line helper isn't on this computer yet. Ask Claude in the chat: <b>"Run the Underboss setup again."</b></p>
+<button id="bskip" class="quiet">Skip for now</button><div class="err" id="e5"></div></div></section>
+
+<section class="step" id="s4"><div class="head"><div class="num"><b>4</b></div><h2>Connect your phone</h2><span class="state"></span></div>
 <div class="body"><p id="wait">Starting Underboss on this computer…</p><button id="bstart" hidden>Try again</button>
-<div id="pair" hidden><div class="qr" id="qr"></div><p class="center">Scan with your phone camera and tap <b>Open in Underboss</b>.<br>Or type this code in the app:</p>
+<div id="pair" hidden><p>On your phone, open the <b>Underboss</b> app, tap <b>Scan QR code</b> and point the phone at this code.</p>
+<figure class="art"><svg viewBox="0 0 480 300" role="img" aria-label="In the Underboss app on your phone, tap Scan QR code, then point it at the code on this screen" xmlns="http://www.w3.org/2000/svg">
+<rect x="40" y="18" width="150" height="266" rx="24" fill="#141418" stroke="#4a4a52" stroke-width="2"/><rect x="92" y="26" width="46" height="8" rx="4" fill="#26262d"/>
+<path d="M95 92l3-12c1-4 3.5-6 7-6 4.4 0 7.2 3.4 11.2 3.4s6.8-3.4 11.2-3.4c3.5 0 6 2 7 6l3 12z" fill="#c9a46e"/><rect x="91" y="94" width="50" height="5" rx="2.5" fill="#c9a46e"/>
+<text x="115" y="124" text-anchor="middle" font-size="14" font-weight="700" fill="#e9e6df">Underboss</text>
+<rect x="62" y="138" width="106" height="6" rx="3" fill="#2a2a31"/><rect x="72" y="150" width="86" height="6" rx="3" fill="#2a2a31"/>
+<rect class="g-halo" x="58" y="190" width="114" height="40" rx="20" fill="none" stroke="#9db0d3" stroke-width="2.5"/>
+<rect x="62" y="194" width="106" height="32" rx="16" fill="#9db0d3"/><text x="115" y="214" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0d0d0f">Scan QR code</text>
+<text x="115" y="250" text-anchor="middle" font-size="9.5" fill="#8d8a84">Or type the code</text>
+<circle class="g-ripple" cx="128" cy="210" r="15" fill="none" stroke="#9db0d3" stroke-width="3"/>
+<g transform="translate(128 210)"><g class="g-cursor"><circle r="11" fill="#fff" fill-opacity=".35" stroke="#fff" stroke-width="1.5"/></g></g>
+<path class="g-beam" d="M190 120L300 96M190 160L300 206" stroke="#9db0d3" stroke-width="1.5" stroke-dasharray="4 4" fill="none"/>
+<rect x="290" y="60" width="160" height="182" rx="10" fill="#141418" stroke="#2e2e35"/><rect x="320" y="86" width="100" height="100" rx="6" fill="#fff"/>
+<path d="M330 96h22v22h-22zM388 96h22v22h-22zM330 154h22v22h-22zM364 104h10v10h-10zM366 132h12v12h-12zM392 140h10v10h-10zM360 160h10v16h-10zM384 164h18v10h-18z" fill="#111"/>
+<rect x="335" y="204" width="70" height="7" rx="3.5" fill="#2a2a31"/><text x="370" y="232" text-anchor="middle" font-size="10" fill="#8d8a84">this page</text>
+</svg></figure>
+<div class="qr" id="qr"></div><p class="center">Or type this code in the app:</p>
 <p class="center"><code id="code"></code></p><p class="center" id="left"></p><button id="b3" class="quiet">New code</button></div><div class="err" id="e3"></div></div></section>
 </div>
 
 <div id="dash" hidden>
-<h1>Underboss</h1><p class="sub" id="where"></p>
+<h1 id="dtitle">Underboss</h1><p class="sub" id="where"></p>
+<section class="step folder" id="folderbox"><h2>Your Underboss folder</h2>
+<p>Start your Claude sessions here. Files Claude makes in this folder can be shown on your phone (Desktop, Documents and Downloads are protected by your computer, so files there can't be).</p>
+<p><span class="path" id="fpath"></span></p>
+<a class="btn" id="fopen" href="#">Open it in Claude</a><p class="center" id="fnote">Claude asks once, <b>"Trust this workspace?"</b>: say yes.</p></section>
 <section class="step"><div class="big"><div class="dot" id="overall"></div><h2 id="headline"></h2></div>
 <div id="rows"></div><button id="bpair" class="quiet">Connect another phone</button>
-<div id="pair2" hidden><div class="qr" id="qr2"></div><p class="center">Scan with the phone's camera, or type <code id="code2"></code> in the app.</p><p class="center" id="left2"></p></div>
+<div id="pair2" hidden><div class="qr" id="qr2"></div><p class="center">Scan with the Underboss app, or type <code id="code2"></code> in it.</p><p class="center" id="left2"></p></div>
 <div class="err" id="e4"></div></section>
 </div>
 </main><script>
 const $=(id)=>document.getElementById(id);let st={},pair=null,shownAt=0,autoStarted=false;
+const params=new URLSearchParams(location.search),previewDash=params.has('dash');
+const skipped=()=>{try{return localStorage.getItem('ub.skipClaude')==='1'}catch(e){return false}};
 const post=(url,body)=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json','X-Voice-Setup':'1'},body:JSON.stringify(body||{})}).then(async r=>{const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||'Something went wrong.');return j});
-function mark(id,state,text){const s=$(id);s.classList.toggle('done',state==='done');s.classList.toggle('locked',state==='locked');s.querySelector('.state').textContent=text||''}
+function mark(id,state,text){const s=$(id);for(const c of ['done','open','locked'])s.classList.toggle(c,state===c);s.querySelector('.state').textContent=text||''}
 const ago=(t)=>{const m=Math.round((Date.now()-t)/60000);return m<1?'just now':m<60?m+' min ago':m<1440?Math.round(m/60)+' h ago':Math.round(m/1440)+' days ago'};
+const esc=(s)=>String(s).replace(/[&<>"]/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
 function row(state,title,detail,extra){return '<div class="row"><div class="dot '+state+'"></div><div><b>'+title+'</b><span>'+detail+'</span>'+(extra||'')+'</div></div>'}
-function showCode(p,qr,code,box){pair=p;$(qr).innerHTML=p.svg;$(code).textContent=p.code;$(box).hidden=false;$('wait').hidden=true;shownAt=Date.now()}
+function showCode(p,qr,code,box){pair=p;$(qr).innerHTML=p.svg;$(code).textContent=p.code;$(box).hidden=false;if(box==='pair')$('wait').hidden=true;shownAt=Date.now()}
 async function newCode(qr,code,box,err){try{showCode(await post('/api/pair'),qr,code,box);$(err).textContent=''}catch(e){$(err).textContent=e.message}}
+async function claudeLogin(btn,err){btn.disabled=true;try{await post('/api/claude-login');btn.textContent='Opening a Claude page in your browser…';const w=$('loginwait');if(w)w.hidden=false}catch(e){$(err).textContent=e.message;btn.disabled=false}}
 function dash(){
   const paired=st.paired&&st.paired.count>0,coord=st.coordinator,cl=st.claude||{};
+  const host=(st.origin||'').replace('https://','');
   const rows=[
-    row(st.bridge?'ok':'bad','Running on this computer',st.bridge?'Starts by itself when you log in.':'Not answering. Ask Claude on this computer to check Underboss.'),
-    row(st.remote?'ok':'bad','Reachable from your phone',st.remote?st.origin.replace('https://',''):'Not reachable at '+st.origin.replace('https://','')+' yet. The tunnel can take a minute.'),
-    row(!cl.found?'bad':!cl.signedIn?'warn':coord==='ready'?'ok':'warn','Claude helper',!cl.found?'Claude Code’s command-line tool is missing.':!cl.signedIn?'Needs you to sign in to Claude once.':coord==='ready'?'Ready to pass your words to your Claude sessions.':'Starting ('+coord+')…',cl.found&&!cl.signedIn?'<button id="blogin">Sign in to Claude</button>':''),
+    row(st.bridge?'ok':'bad','Running on this computer',st.bridge?'Starts by itself when you sign in to the computer.':'Not answering. Ask Claude on this computer to check Underboss.'),
+    row(st.remote?'ok':'bad','Reachable from your phone',st.remote?esc(host):'Not reachable at '+esc(host)+' yet. It can take a minute.'),
+    row(!cl.found?'bad':!cl.signedIn?'warn':coord==='ready'?'ok':'warn','Claude helper',!cl.found?'Claude’s command-line helper is missing.':!cl.signedIn?'Needs you to sign in to Claude once.':coord==='ready'?'Ready to pass your words to Claude.':'Starting ('+esc(coord)+')…',cl.found&&!cl.signedIn?'<button id="blogin">Sign in to Claude</button>':''),
     row(paired?'ok':'warn','Phone',paired?'Signed in '+ago(st.paired.lastAt)+(st.paired.count>1?' · '+st.paired.count+' sign-ins':''):'No phone signed in yet.'),
   ];
   const good=st.bridge&&st.remote&&cl.signedIn&&coord==='ready'&&paired;
   $('overall').className='dot '+(good?'ok':st.bridge?'warn':'bad');
   $('headline').textContent=good?'Underboss is working':st.bridge?'Underboss needs a look':'Underboss is not running';
-  $('where').textContent='Your Underboss at '+st.origin.replace('https://','');
+  $('dtitle').textContent=good?'You’re set':'Underboss';
+  $('where').textContent=good?'Talk to Claude from your phone. One last thing: your Underboss folder.':'Your Underboss at '+host;
   $('rows').innerHTML=rows.join('');
-  const b=$('blogin');if(b)b.onclick=async()=>{b.disabled=true;try{await post('/api/claude-login');b.textContent='Finish signing in, in your browser'}catch(e){$('e4').textContent=e.message}};
+  if(st.folder){$('fpath').textContent=st.folder.shown;$('fopen').href=st.folder.link}
+  const b=$('blogin');if(b)b.onclick=()=>claudeLogin(b,'e4');
 }
 async function refresh(){
   st=await fetch('/api/status').then(r=>r.json());$('practice').hidden=!st.practice;
+  if(st.practice&&previewDash){st.remote=true;st.coordinator='ready';st.paired={count:1,lastAt:Date.now()-60000};st.claude={found:true,signedIn:true};st.origin=st.origin||'https://sara.underbossai.com';$('setup').hidden=true;$('dash').hidden=false;dash();return}
   const paired=st.paired&&st.paired.count>0;
   if(st.bridge&&paired&&!st.practice){
     // A phone signed in with the code on screen: switch to the status view.
     if(pair&&st.paired.lastAt>=shownAt-2000){pair=null;$('pair').hidden=true;$('pair2').hidden=true}
     if(!pair||$('dash').hidden===false){$('setup').hidden=true;$('dash').hidden=false;dash();return}
   }
-  mark('s1',st.invite?'done':'open',st.invite?st.origin.replace('https://',''):'');
-  mark('s2',st.gemini?'done':st.invite?'open':'locked',st.credit?'Included':st.gemini?'Saved':'');$('credit').hidden=!st.credit;$('ownkey').hidden=!!st.credit;
-  const ready=st.invite&&st.gemini;mark('s3',ready?'open':'locked',ready&&!st.bridge?'Starting…':'');
-  $('wait').hidden=!ready||(st.bridge&&pair);$('bstart').hidden=!(ready&&!st.bridge&&st.startError);
+  const cl=st.claude||{},ready=st.invite&&st.gemini,claudeOk=cl.signedIn||skipped();
+  const now=!st.invite?1:!st.gemini?2:!claudeOk?3:4;
+  mark('s1',st.invite?'done':'open',st.invite?(st.origin||'').replace('https://',''):'');
+  mark('s2',st.gemini?'done':now===2?'open':'locked',st.credit?'Included':st.gemini?'Saved':'');$('credit').hidden=!st.credit;$('ownkey').hidden=!!st.credit;
+  mark('s3',now>3?'done':now===3?'open':'locked',now>3?(cl.signedIn?'Signed in':'Skipped'):'');
+  $('login').hidden=!cl.found;$('noclaude').hidden=!!cl.found;
+  mark('s4',now===4?'open':'locked',now===4&&!st.bridge?'Starting…':'');
+  document.querySelectorAll('.dots span').forEach((d,i)=>{d.className=i+1<now?'done':i+1===now?'on':''});
+  // The service starts as soon as the invite and voice are in, while they sign in to Claude.
+  $('wait').hidden=!ready||(st.bridge&&!!pair);$('bstart').hidden=!(ready&&!st.bridge&&st.startError);
   $('wait').textContent=st.bridge?'Making your sign-in code…':st.startError?st.startError:st.managed?'Starting Underboss on this computer… (about a minute)':'Starting Underboss on this computer… (Claude is doing this in the chat.)';
   if(ready&&!st.bridge&&st.managed&&st.service===false&&!st.starting&&!st.startError&&!autoStarted){autoStarted=true;post('/api/start').catch(e=>{$('e3').textContent=e.message})}
-  if(ready&&st.bridge&&!pair)newCode('qr','code','pair','e3');
+  if(now===4&&st.bridge&&!pair)newCode('qr','code','pair','e3');
 }
 async function step(btn,err,fn){$(err).textContent='';$(btn).disabled=true;try{await fn();await refresh()}catch(e){$(err).textContent=e.message}finally{$(btn).disabled=false}}
 $('b1').onclick=()=>step('b1','e1',async()=>{await post('/api/invite',{code:$('invite').value});$('invite').value=''});
 $('b2').onclick=()=>step('b2','e2',async()=>{await post('/api/gemini',{key:$('key').value});$('key').value=''});
+$('blogin1').onclick=()=>claudeLogin($('blogin1'),'e5');
+$('bskip').onclick=()=>{try{localStorage.setItem('ub.skipClaude','1')}catch(e){}refresh()};
 $('bstart').onclick=()=>step('bstart','e3',async()=>{await post('/api/start')});
 $('b3').onclick=()=>newCode('qr','code','pair','e3');
 $('bpair').onclick=()=>newCode('qr2','code2','pair2','e4');
 setInterval(()=>{if(!pair)return;const s=Math.max(0,Math.round((pair.expiresAt-Date.now())/1000));const t=s?'Works once · expires in '+Math.floor(s/60)+':'+String(s%60).padStart(2,'0'):'Expired. Tap New code.';$('left').textContent=t;$('left2').textContent=t},1000);
-// /underboss:setup CODE opens this page with ?code=: fill it in and connect once by itself.
-const given=new URLSearchParams(location.search).get('code');let autoTried=false;
+// The setup opens this page with ?code=: fill it in and connect once by itself.
+const given=params.get('code');let autoTried=false;
 if(given)$('invite').value=given;
 async function autoConnect(){await refresh();if(given&&!autoTried&&!$('s1').classList.contains('done')){autoTried=true;$('b1').click()}}
 autoConnect();setInterval(refresh,3000);
