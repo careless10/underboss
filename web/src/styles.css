@@ -953,3 +953,9 @@ button:disabled { opacity: 0.5; }
 .kind.allow { color: var(--ok); }
 .kind.deny { color: var(--bad); }
 .kind.ask { color: var(--warn); }
+
+/* Underboss pairing page (2026-12-12): the hat on the app icon's dark tile, and a real secondary link button
+   (.button-link comes after .secondary, so without this a secondary link looked like the main one). */
+.login-hat { background: #0d0d0f; border-radius: 16px; }
+.login-hat svg { width: 46px; height: 24px; }
+.button-link.secondary { background: var(--surface-2); color: var(--text); border: 1px solid var(--line); }

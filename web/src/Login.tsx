@@ -6,8 +6,21 @@ import { api, ApiError } from './lib/api'
 export function pairingFromUrl(): string | null {
   if (location.pathname !== '/pair') return null
   const code = decodeURIComponent(location.hash.replace(/^#(c=)?/, ''))
-  return /[a-z0-9]{16,}/i.test(code.replace(/[^a-z0-9]/gi, '')) ? code : null
+  // 5-letter codes since 2026-12-11 (20 letters before). The 16+ check here made a camera-scanned QR fall through to
+  // the plain sign-in form (Menawer, 2026-12-12: his iPhone camera opened a "Voice Bridge" page).
+  return /^[a-z0-9]{5,}$/i.test(code.replace(/[^a-z0-9]/gi, '')) ? code : null
 }
+
+/** Where someone without the app gets it (underbossai.com). */
+const GET_APP = 'https://underbossai.com/app'
+const isAndroid = () => /Android/i.test(navigator.userAgent)
+const Hat = () => (
+  <svg viewBox="180 350 664 310" aria-hidden>
+    <path fill="#c9a46e" d="M304 545 331 425C340 385 365 366 400 366 444 366 472 400 512 400 552 400 580 366 624 366 659 366 684 385 693 425L720 545Z" />
+    <path fill="#7a5634" d="M304 545H720L729 585H295Z" />
+    <rect x="195" y="605" width="634" height="38" rx="19" fill="#c9a46e" />
+  </svg>
+)
 
 /**
  * Sign in with a one-time pairing code from `node bin/pair.mjs` on the computer. Opened from the
@@ -44,30 +57,37 @@ export default function Login({ onDone }: { onDone: () => void }) {
     }
   }
 
-  const appLink = `${scheme}://pair?o=${encodeURIComponent(location.origin)}&c=${encodeURIComponent(code.trim())}`
+  const query = `pair?o=${encodeURIComponent(location.origin)}&c=${encodeURIComponent(code.trim())}`
+  // Android: an intent link opens the app, or goes to the get-the-app page when it isn't installed. iPhone: the
+  // app's own link (Safari asks "Open in Underboss?"); when the app is installed, iOS usually opens it straight
+  // from the QR (universal link) and this page never shows.
+  const appLink = isAndroid()
+    ? `intent://${query}#Intent;scheme=${scheme};S.browser_fallback_url=${encodeURIComponent(GET_APP)};end`
+    : `${scheme}://${query}`
+  // From a QR on Android, go straight in (the fallback covers "not installed"). Not on iPhone: Safari shows an
+  // error box for a link no installed app takes.
+  useEffect(() => {
+    if (fromQr && isAndroid()) location.href = appLink
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   const ready = code.replace(/[^a-z0-9]/gi, '').length >= 5 // 5-letter codes since 2026-12-11
 
   return (
     <form className="login" onSubmit={submit}>
-      <div className="login-mark" aria-hidden>
-        <svg viewBox="0 0 24 24">
-          <rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor" />
-          <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" stroke="currentColor" strokeWidth="1.8" fill="none" strokeLinecap="round" />
-        </svg>
+      <div className="login-mark login-hat" aria-hidden>
+        <Hat />
       </div>
-      <h1>Voice Bridge</h1>
+      <h1>Underboss</h1>
       {fromQr ? (
         <>
-          <p>Connect the Voice app on this phone to {location.host}.</p>
+          <p>Open the Underboss app to connect this phone.</p>
           <a className="button-link" href={appLink}>
-            Open in Voice
+            Open Underboss
           </a>
-          <button type="submit" className="secondary" disabled={busy}>
-            {busy ? 'Pairing…' : 'Sign in this browser instead'}
-          </button>
-          <p className="login-hint">
-            No app yet? Ask the friend who invited you for the Voice test invite. The code works once, for 10 minutes.
-          </p>
+          <a className="button-link secondary" href={GET_APP}>
+            Get the app
+          </a>
+          <p className="login-hint">Next time, scan the code from inside the app: tap Scan QR code.</p>
         </>
       ) : (
         <>

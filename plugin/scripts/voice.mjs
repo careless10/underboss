@@ -403,6 +403,9 @@ async function downloadWatched(url, dest) {
  * ends with a button that opens a Claude session in it. Never touches what's already there.
  */
 function workFolder() {
+  // Windows locks no folders, so the phone can show files from anywhere there: no folder to make (Menawer, 2026-12-12:
+  // "why isn't that handled by the setup itself, so the user never needs a separate button?").
+  if (process.platform === 'win32') return
   const dir = path.join(os.homedir(), 'Underboss')
   try {
     fs.mkdirSync(dir, { recursive: true })
@@ -769,7 +772,17 @@ async function uninstall() {
   console.log('To remove the plugin itself: /plugin (or + › Plugins › Manage plugins in the desktop app).')
 }
 
+// The Underboss page runs this when Claude's command-line tool is still missing 90 s after it first looked
+// (setup-page.mjs healClaude, 2026-12-12): installs it the usual way and records where it is.
+async function claudeCommand() {
+  const claude = await ensureClaude()
+  const config = readConfig()
+  if (config && config.claude !== claude) writeConfig({ ...config, claude })
+  ok(`Claude Code's command-line tool: ${claude}`)
+}
+
 const commands = {
+  claude: claudeCommand,
   install: () => install(),
   update: () => install({ updating: true }),
   page: () => page(),

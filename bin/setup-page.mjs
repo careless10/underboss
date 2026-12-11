@@ -77,19 +77,51 @@ async function bridgeStatus() {
 // Claude Code's command-line tool, which the coordinator runs on: found and signed in?
 let claudeCache = { at: 0, value: null }
 let loginAt = 0 // "Sign in to Claude" was clicked: look again every few seconds for 5 minutes
+let claudeMissingSince = 0 // the helper wasn't found: when we first saw that (the page heals it after 90 s)
+let claudeHealing = null
+// Where Claude Code's command-line tool is: the .env's CLAUDE_BIN, else the setup's own record of it (config.json)
+// and the places its installers use. Before 2026-12-12 only CLAUDE_BIN counted, and a "not found" from before the
+// invite step wrote the .env stayed on screen for 30 s: Menawer's PC said "helper isn't on this computer yet" with
+// claude.exe already in ~/.voice/bin.
+function claudeBin() {
+  const fromEnv = envValue('CLAUDE_BIN')
+  if (fromEnv && fs.existsSync(fromEnv)) return fromEnv
+  const home = process.env.VOICE_HOME || path.join(os.homedir(), '.voice')
+  let fromConfig = ''
+  try {
+    fromConfig = JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')).claude || ''
+  } catch {}
+  const exe = process.platform === 'win32' ? 'claude.exe' : 'claude'
+  return [process.env.VOICE_CLAUDE, fromConfig, path.join(home, 'bin', exe), path.join(os.homedir(), '.local', 'bin', exe)].find((c) => c && fs.existsSync(c)) || ''
+}
+// Still missing after 90 s: the page installs it itself (voice.mjs claude), once at a time, instead of asking the
+// person to run anything (Menawer: setup heals itself; failures are reported by voice.mjs's fail()).
+function healClaude() {
+  if (practice || !MANAGER || claudeHealing) return
+  claudeHealing = spawn(process.execPath, [MANAGER, 'claude'], { env: process.env, stdio: 'ignore', windowsHide: true })
+  claudeHealing.on('exit', () => {
+    claudeHealing = null
+    claudeCache.at = 0
+  })
+  claudeHealing.on('error', () => (claudeHealing = null))
+}
 let practiceSignedIn = false
 function claudeStatus() {
   if (practice) return { found: true, signedIn: practiceSignedIn }
-  const fresh = Date.now() - loginAt < 300_000 ? 4000 : 30_000
+  const fresh = !claudeCache.value?.found ? 3000 : Date.now() - loginAt < 300_000 ? 4000 : 30_000
   if (claudeCache.value && Date.now() - claudeCache.at < fresh) return claudeCache.value
-  const bin = envValue('CLAUDE_BIN')
-  let value = { found: false, signedIn: false }
-  if (bin && fs.existsSync(bin)) {
+  const bin = claudeBin()
+  let value = { found: false, signedIn: false, installing: Boolean(claudeHealing) }
+  if (bin) {
+    claudeMissingSince = 0
     value = { found: true, signedIn: false }
     try {
       const out = execFileSync(bin, ['auth', 'status'], { encoding: 'utf8', timeout: 15_000, windowsHide: true })
       value.signedIn = /"loggedIn"\s*:\s*true/.test(out)
     } catch {}
+  } else {
+    claudeMissingSince ||= Date.now()
+    if (Date.now() - claudeMissingSince > 90_000) healClaude()
   }
   claudeCache = { at: Date.now(), value }
   return value
@@ -123,6 +155,8 @@ function serviceLoaded() {
 // knows, so the website's walkthrough can't do this part.
 const FOLDER = practice ? path.join(root, 'Underboss') : path.join(os.homedir(), 'Underboss')
 function folderInfo() {
+  // Only a Mac locks Desktop, Documents and Downloads; Windows needs no special folder, so no card there (2026-12-12).
+  if (process.platform === 'win32' && !practice) return null
   try {
     fs.mkdirSync(FOLDER, { recursive: true })
   } catch {}
@@ -217,8 +251,11 @@ const server = http.createServer(async (req, res) => {
       return send(202, { ok: true })
     }
     // Claude Code's own sign-in (it opens the browser); the coordinator runs on it.
-    const bin = envValue('CLAUDE_BIN')
-    if (!bin || !fs.existsSync(bin)) return send(400, { error: "Claude Code's command-line tool isn't installed. Run the Underboss setup again." })
+    const bin = claudeBin()
+    if (!bin) {
+      healClaude()
+      return send(400, { error: 'Claude is still being set up on this computer. Try again in a minute.' })
+    }
     const child = spawn(bin, ['auth', 'login'], { env: process.env, detached: true, stdio: 'ignore', windowsHide: true })
     child.unref()
     claudeCache.at = 0
@@ -249,7 +286,7 @@ server.on('error', (e) => {
 // helper (only when it's needed), the phone. Then the status page, with the button that opens their Underboss folder.
 // No template placeholders or backticks below: this whole page is one template string.
 const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Underboss</title><style>
+<title>Underboss</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1024 1024'%3E %3Crect width='1024' height='1024' rx='200' fill='%230d0d0f'/%3E %3Cg transform='translate(512 504) scale(1.32) translate(-512 -504)'%3E %3Cpath fill='%23c9a46e' d='M304 545L331 425C340 385 365 366 400 366C444 366 472 400 512 400C552 400 580 366 624 366C659 366 684 385 693 425L720 545Z'/%3E %3Cpath fill='%237a5634' d='M304 545H720L729 585H295Z'/%3E %3Crect fill='%23c9a46e' x='195' y='605' width='634' height='38' rx='19'/%3E %3C/g%3E %3C/svg%3E"><style>
 :root{color-scheme:dark;--bg:#0d0d0f;--surface:#17171b;--text:#ece9e2;--muted:#a7a39b;--line:#2a2a2f;--acc:#9db0d3;--ink:#0d0d0f;--ok:#7fc49a;--warn:#e0b45c;--bad:#e0a35c}
 *{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:var(--bg);color:var(--text);font:17px/1.55 Figtree,system-ui,-apple-system,"Segoe UI",sans-serif}
 main{max-width:560px;margin:0 auto;padding:28px 18px 56px}
@@ -296,7 +333,7 @@ code{font:600 20px ui-monospace,Menlo,Consolas,monospace;letter-spacing:.04em;co
 <input id="invite" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="K7P-4QX"><button id="b1">Connect</button><div class="err" id="e1"></div></div></section>
 
 <section class="step" id="s2"><div class="head"><div class="num"><b>2</b></div><h2>The voice</h2><span class="state"></span></div>
-<div class="body"><p id="credit" hidden>Included: the voice runs on the Underboss server, on your voice credit.</p><div id="ownkey"><p>Open <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>, click <b>Create API key</b>, copy it and paste it here. It's checked with Google, then saved only on this computer.</p>
+<div class="body"><p id="credit" hidden>Nothing to do here: your invite comes with the voice, so you don't need a key.</p><div id="ownkey"><p>Open <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>, click <b>Create API key</b>, copy it and paste it here. It's checked with Google, then saved only on this computer.</p>
 <input id="key" type="password" autocomplete="off" placeholder="AIza…"><button id="b2">Save key</button><div class="err" id="e2"></div></div></div></section>
 
 <section class="step" id="s3"><div class="head"><div class="num"><b>3</b></div><h2>Sign in to Claude</h2><span class="state"></span></div>
@@ -312,12 +349,12 @@ code{font:600 20px ui-monospace,Menlo,Consolas,monospace;letter-spacing:.04em;co
 <g transform="translate(262 208)"><g class="g-cursor"><path d="M0 0V21l5.2-4.6 3.6 8.1 4-1.8-3.6-7.9H16z" fill="#fff" stroke="#111" stroke-width="1.4" stroke-linejoin="round"/></g></g>
 </svg></figure>
 <button id="blogin1">Sign in to Claude</button><p id="loginwait" class="center" hidden>Waiting for you to click <b>Authorize</b> in the new tab…</p></div>
-<p id="noclaude" hidden>Claude's command-line helper isn't on this computer yet. Ask Claude in the chat: <b>"Run the Underboss setup again."</b></p>
+<p id="noclaude" hidden>Getting Claude ready on this computer… This takes a minute or two; nothing to do.</p>
 <button id="bskip" class="quiet">Skip for now</button><div class="err" id="e5"></div></div></section>
 
 <section class="step" id="s4"><div class="head"><div class="num"><b>4</b></div><h2>Connect your phone</h2><span class="state"></span></div>
 <div class="body"><p id="wait">Starting Underboss on this computer…</p><button id="bstart" hidden>Try again</button>
-<div id="pair" hidden><p>On your phone, open the <b>Underboss</b> app, tap <b>Scan QR code</b> and point the phone at this code.</p>
+<div id="pair" hidden><p class="muted">No app yet? On your phone, go to <b>underbossai.com/app</b>.</p><p>On your phone, open the <b>Underboss</b> app, tap <b>Scan QR code</b> and point the phone at this code.</p>
 <figure class="art"><svg viewBox="0 0 480 300" role="img" aria-label="In the Underboss app on your phone, tap Scan QR code, then point it at the code on this screen" xmlns="http://www.w3.org/2000/svg">
 <rect x="40" y="18" width="150" height="266" rx="24" fill="#141418" stroke="#4a4a52" stroke-width="2"/><rect x="92" y="26" width="46" height="8" rx="4" fill="#26262d"/>
 <path d="M95 92l3-12c1-4 3.5-6 7-6 4.4 0 7.2 3.4 11.2 3.4s6.8-3.4 11.2-3.4c3.5 0 6 2 7 6l3 12z" fill="#c9a46e"/><rect x="91" y="94" width="50" height="5" rx="2.5" fill="#c9a46e"/>
@@ -333,20 +370,18 @@ code{font:600 20px ui-monospace,Menlo,Consolas,monospace;letter-spacing:.04em;co
 <path d="M330 96h22v22h-22zM388 96h22v22h-22zM330 154h22v22h-22zM364 104h10v10h-10zM366 132h12v12h-12zM392 140h10v10h-10zM360 160h10v16h-10zM384 164h18v10h-18z" fill="#111"/>
 <rect x="335" y="204" width="70" height="7" rx="3.5" fill="#2a2a31"/><text x="370" y="232" text-anchor="middle" font-size="10" fill="#8d8a84">this page</text>
 </svg></figure>
-<div class="qr" id="qr"></div><p class="center">Or type this code in the app:</p>
+<div class="qr" id="qr"></div><p class="center">Or type this code in the app, with the computer name <b class="cname"></b>:</p>
 <p class="center"><code id="code"></code></p><p class="center" id="left"></p><button id="b3" class="quiet">New code</button></div><div class="err" id="e3"></div></div></section>
 </div>
 
 <div id="dash" hidden>
 <h1 id="dtitle">Underboss</h1><p class="sub" id="where"></p>
-<section class="step folder" id="folderbox"><h2>Your Underboss folder</h2>
-<p>Start your Claude sessions here. Files Claude makes in this folder can be shown on your phone (Desktop, Documents and Downloads are protected by your computer, so files there can't be).</p>
-<p><span class="path" id="fpath"></span></p>
-<a class="btn" id="fopen" href="#">Open it in Claude</a><p class="center" id="fnote">Claude asks once, <b>"Trust this workspace?"</b>: say yes.</p></section>
 <section class="step"><div class="big"><div class="dot" id="overall"></div><h2 id="headline"></h2></div>
 <div id="rows"></div><button id="bpair" class="quiet">Connect another phone</button>
-<div id="pair2" hidden><div class="qr" id="qr2"></div><p class="center">Scan with the Underboss app, or type <code id="code2"></code> in it.</p><p class="center" id="left2"></p></div>
+<div id="pair2" hidden><div class="qr" id="qr2"></div><p class="center">Scan with the Underboss app, or type <code id="code2"></code> in it, with the computer name <b class="cname"></b>.</p><p class="center" id="left2"></p></div>
 <div class="err" id="e4"></div></section>
+<section class="step" id="folderbox"><p><b>Optional:</b> want Claude to make pictures or documents you can open on your phone? Start that chat here.</p>
+<a class="btn quiet" id="fopen" href="#">Start a chat for that</a><p class="center" id="fnote">If Claude asks <b>"Trust this workspace?"</b>, click Yes.</p></section>
 </div>
 </main><script>
 const $=(id)=>document.getElementById(id);let st={},pair=null,shownAt=0,autoStarted=false;
@@ -358,24 +393,28 @@ const ago=(t)=>{const m=Math.round((Date.now()-t)/60000);return m<1?'just now':m
 const esc=(s)=>String(s).replace(/[&<>"]/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
 function row(state,title,detail,extra){return '<div class="row"><div class="dot '+state+'"></div><div><b>'+title+'</b><span>'+detail+'</span>'+(extra||'')+'</div></div>'}
 function showCode(p,qr,code,box){pair=p;$(qr).innerHTML=p.svg;$(code).textContent=p.code;$(box).hidden=false;if(box==='pair')$('wait').hidden=true;shownAt=Date.now()}
-async function newCode(qr,code,box,err){try{showCode(await post('/api/pair'),qr,code,box);$(err).textContent=''}catch(e){$(err).textContent=e.message}}
+async function newCode(qr,code,box,err){try{showCode(await post('/api/pair'),qr,code,box);$(err).textContent='';const n=(st.origin||'').replace('https://','').replace('.underbossai.com','');document.querySelectorAll('.cname').forEach(e=>e.textContent=n)}catch(e){$(err).textContent=e.message}}
+// One-tap Copy for anything the person gives Claude (Menawer, 2026-12-12: never "type this").
+document.addEventListener('click',e=>{const b=e.target.closest('[data-copy]');if(!b)return;navigator.clipboard.writeText(b.dataset.copy).then(()=>{b.textContent='Copied';setTimeout(()=>b.textContent='Copy',2000)},()=>{})});
+const say=(t)=>'tell Claude: <b>“'+esc(t)+'”</b> <button class="quiet" data-copy="'+esc(t)+'">Copy</button>';
+
 async function claudeLogin(btn,err){btn.disabled=true;try{await post('/api/claude-login');btn.textContent='Opening a Claude page in your browser…';const w=$('loginwait');if(w)w.hidden=false}catch(e){$(err).textContent=e.message;btn.disabled=false}}
 function dash(){
   const paired=st.paired&&st.paired.count>0,coord=st.coordinator,cl=st.claude||{};
   const host=(st.origin||'').replace('https://','');
   const rows=[
-    row(st.bridge?'ok':'bad','Running on this computer',st.bridge?'Starts by itself when you sign in to the computer.':'Not answering. Ask Claude on this computer to check Underboss.'),
+    row(st.bridge?'ok':'bad','Running on this computer',st.bridge?'Starts by itself when you sign in to the computer.':'Not answering. It restarts by itself; if this stays, '+say('Check Underboss')),
     row(st.remote?'ok':'bad','Reachable from your phone',st.remote?esc(host):'Not reachable at '+esc(host)+' yet. It can take a minute.'),
-    row(!cl.found?'bad':!cl.signedIn?'warn':coord==='ready'?'ok':'warn','Claude helper',!cl.found?'Claude’s command-line helper is missing.':!cl.signedIn?'Needs you to sign in to Claude once.':coord==='ready'?'Ready to pass your words to Claude.':'Starting ('+esc(coord)+')…',cl.found&&!cl.signedIn?'<button id="blogin">Sign in to Claude</button>':''),
+    row(!cl.found?'warn':!cl.signedIn?'warn':coord==='ready'?'ok':'warn','Claude helper',!cl.found?'Getting Claude ready on this computer…':!cl.signedIn?'Needs you to sign in to Claude once.':coord==='ready'?'Ready to pass your words to Claude.':'Starting ('+esc(coord)+')…',cl.found&&!cl.signedIn?'<button id="blogin">Sign in to Claude</button>':''),
     row(paired?'ok':'warn','Phone',paired?'Signed in '+ago(st.paired.lastAt)+(st.paired.count>1?' · '+st.paired.count+' sign-ins':''):'No phone signed in yet.'),
   ];
   const good=st.bridge&&st.remote&&cl.signedIn&&coord==='ready'&&paired;
   $('overall').className='dot '+(good?'ok':st.bridge?'warn':'bad');
   $('headline').textContent=good?'Underboss is working':st.bridge?'Underboss needs a look':'Underboss is not running';
   $('dtitle').textContent=good?'You’re set':'Underboss';
-  $('where').textContent=good?'Talk to Claude from your phone. One last thing: your Underboss folder.':'Your Underboss at '+host;
+  $('where').textContent=good?'Talk to Claude from your phone.':'Your Underboss at '+host;
   $('rows').innerHTML=rows.join('');
-  if(st.folder){$('fpath').textContent=st.folder.shown;$('fopen').href=st.folder.link}
+  $('folderbox').hidden=!st.folder;if(st.folder){$('fopen').href=st.folder.link}
   const b=$('blogin');if(b)b.onclick=()=>claudeLogin(b,'e4');
 }
 async function refresh(){
@@ -390,7 +429,7 @@ async function refresh(){
   const cl=st.claude||{},ready=st.invite&&st.gemini,claudeOk=cl.signedIn||skipped();
   const now=!st.invite?1:!st.gemini?2:!claudeOk?3:4;
   mark('s1',st.invite?'done':'open',st.invite?(st.origin||'').replace('https://',''):'');
-  mark('s2',st.gemini?'done':now===2?'open':'locked',st.credit?'Included':st.gemini?'Saved':'');$('credit').hidden=!st.credit;$('ownkey').hidden=!!st.credit;
+  mark('s2',st.gemini?'done':now===2?'open':'locked',st.credit?'Ready':st.gemini?'Saved':'');$('credit').hidden=!st.credit;$('ownkey').hidden=!!st.credit;
   mark('s3',now>3?'done':now===3?'open':'locked',now>3?(cl.signedIn?'Signed in':'Skipped'):'');
   $('login').hidden=!cl.found;$('noclaude').hidden=!!cl.found;
   mark('s4',now===4?'open':'locked',now===4&&!st.bridge?'Starting…':'');
