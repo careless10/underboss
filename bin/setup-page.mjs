@@ -145,23 +145,31 @@ async function status() {
   return { ...s, remote, coordinator: local?.coordinator?.status ?? 'unknown', paired: local?.paired ?? { count: 0, lastAt: null } }
 }
 
-// The plugin's manager starts the background service (LaunchAgent) and waits for it to answer.
+// The plugin's manager starts the background service (LaunchAgent) and waits for it to answer. A service that is
+// loaded and answering is left alone. One that is loaded but not answering (crashing over and over: 2026-12-11 on
+// Menawer's PC, where Start then did nothing) still goes through the manager: `start` never reinstalls a loaded
+// service, it waits for it and, if it still doesn't answer, gets a newer version when one is out (self-healing).
 function startService() {
   if (starting) return starting
-  if (serviceLoaded()) return Promise.resolve(true) // already running (maybe busy): never restart it from here
   startError = ''
-  starting = new Promise((resolve) => {
+  starting = (async () => {
+    if (serviceLoaded() && (await answers(bridgeUrl('/healthz'), 4000))) return true
+    return runManagerStart()
+  })().finally(() => (starting = null))
+  return starting
+}
+
+function runManagerStart() {
+  return new Promise((resolve) => {
     const child = spawn(process.execPath, [MANAGER, 'start'], { env: process.env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
     let out = ''
     child.stdout.on('data', (d) => (out += d))
     child.stderr.on('data', (d) => (out += d))
     child.on('close', (code) => {
       if (code !== 0) startError = lastLine(out).replace(/^✗ /, '') || 'Underboss did not start.'
-      starting = null
       resolve(code === 0)
     })
   })
-  return starting
 }
 
 const lastLine = (s) => s.split('\n').filter(Boolean).pop() ?? ''

@@ -181,6 +181,38 @@ function pullSource(source) {
   else console.log("! Couldn't reach GitHub for the newest code; updating from the copy already on this computer.")
 }
 
+/** True when the git clone `source` is behind GitHub (fetched just now). Offline or not a clone: false. */
+function newerCodeOut(source) {
+  if (!source || !fs.existsSync(path.join(source, '.git'))) return false
+  const git = (args) => spawnSync('git', ['-C', source, ...args], { encoding: 'utf8', timeout: 60_000, windowsHide: true })
+  if (git(['fetch', '-q', 'origin']).status !== 0) return false
+  const behind = git(['rev-list', '--count', 'HEAD..FETCH_HEAD'])
+  return behind.status === 0 && Number(behind.stdout.trim()) > 0
+}
+
+/**
+ * Self-healing (Menawer, 2026-12-11: "the setup must notice a failure, try other ways and fix it without asking the
+ * person to do anything technical, and only then report"). When Underboss doesn't answer and GitHub has newer code,
+ * the fix may already be out (that night his PC crash-looped on a bug fixed hours before, and only a hand-typed update
+ * brought it): get it, update with the NEW manager, and try again. Once per run (`UB_HEALING`); true = it answers now.
+ */
+async function healByUpdating() {
+  if (process.env.UB_HEALING) return false
+  const source = readConfig()?.source
+  if (!newerCodeOut(source)) return false
+  say('Underboss didn\'t start, and a newer version is out: getting it and trying again (a few minutes)…')
+  pullSource(source)
+  const manager = path.join(source, 'plugin', 'scripts', 'voice.mjs')
+  if (!fs.existsSync(manager)) return false
+  // Called from install(): hand our install lock to the update we start (it takes its own).
+  const lock = path.join(HOME, 'install.lock')
+  try {
+    if (Number(fs.readFileSync(lock, 'utf8')) === process.pid) fs.rmSync(lock, { force: true })
+  } catch {}
+  const updated = run(NODE, [manager, 'update', '--no-open'], { env: { ...process.env, UB_HEALING: '1', UB_SELF_UPDATED: '1' }, cwd: HOME })
+  return updated && (await waitFor(() => healthy(`${localUrl()}/healthz`), 30))
+}
+
 // Only what the bridge needs: no phone app, designs, evals, builds, dependencies or secrets.
 const PARTS = ['server', 'web', 'coordinator', 'tools', 'bin']
 const SKIP = new Set(['server/build', 'server/public', 'server/.env', 'server/tmp', 'web/dist', 'bin/ios'])
@@ -486,7 +518,7 @@ async function start() {
     say('Starting Underboss in the background (it also starts when you log in)…')
     if (!run(NODE, [path.join(BRIDGE, 'bin', 'install-service.mjs')])) fail('Starting the background service failed.')
   }
-  if (!(await waitFor(() => healthy(`${localUrl()}/healthz`), 90))) {
+  if (!(await waitFor(() => healthy(`${localUrl()}/healthz`), 90)) && !(await healByUpdating())) {
     fail(`Underboss didn't answer within 90 s. Its log: ${serviceLog(c.label)}`)
   }
   ok(`Underboss is running on this computer (${localUrl()})`)
@@ -670,7 +702,7 @@ async function install({ updating = false } = {}) {
     say('Restarting Underboss with the new code…')
     if (WIN) (await winService()).start(config.label)
     else spawnSync('launchctl', ['kickstart', '-k', `gui/${process.getuid()}/${config.label}`], { stdio: 'ignore' })
-    if (await waitFor(() => healthy(`${localUrl()}/healthz`), 90)) ok('Underboss is running')
+    if ((await waitFor(() => healthy(`${localUrl()}/healthz`), 90)) || (await healByUpdating())) ok('Underboss is running')
     else fail(`Underboss didn't come back within 90 s. Its log: ${serviceLog(config.label)}`)
   } else if (stoppedForUpdate) (await winService()).start(config.label)
   // A running page would serve the old code: restart it. A first install (or one not connected

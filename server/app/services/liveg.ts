@@ -5,6 +5,7 @@ import path from 'node:path'
 import WebSocket from 'ws'
 import logger from '@adonisjs/core/services/logger'
 import env from '#start/env'
+import { addUsage } from '#services/voice_usage'
 import coordinator from '#services/coordinator'
 import hub, { type HubEvent } from '#services/event_hub'
 import { loadVocabulary } from '#services/vocabulary'
@@ -1794,6 +1795,7 @@ export class Relay {
     conversation.outbox.push(...this.#queue.splice(0))
     coordinator.callClosed(this.#callKey)
     this.#flushTranscript()
+    addUsage('pro', this.#startedAt, Date.now()) // the Voice Usage page (services/voice_usage.ts)
     this.#log('info', 'call ended', { reason, pendingRequests: conversation.pending })
     this.#toPhone({ type: 'ended', reason })
     try {

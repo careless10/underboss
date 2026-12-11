@@ -183,7 +183,16 @@ router
           const { setHandsFree } = await import('#services/presence')
           // build 94+ also says it opens directions, links and browser steps (phone_actions.ts)
           setHandsFree(Boolean(request.input('on')), Date.now(), request.input('actions') === true)
+          const { handsFreeBeat } = await import('#services/voice_usage')
+          handsFreeBeat(Boolean(request.input('on')))
           return { ok: true }
+        })
+        // The app's Voice Usage page (2026-12-11): minutes talked per day, Voice and Pro, counted on this computer
+        // (services/voice_usage.ts). The time left comes from /api/account as before.
+        router.get('usage', async ({ request }) => {
+          const { usageDays, usageSince } = await import('#services/voice_usage')
+          const n = Math.min(120, Math.max(1, Number(request.input('days')) || 28))
+          return { days: usageDays(n), since: usageSince() }
         })
         // The phone's debug sheet (Live screen, bug button, 2026-12-02): the bridge's last minutes of log,
         // newest first, and what it's doing now (services/debug_log.ts).

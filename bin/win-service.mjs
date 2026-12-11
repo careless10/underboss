@@ -158,6 +158,25 @@ async function once(name) {
   await new Promise((resolve) => child.on('close', resolve))
 }
 
+/**
+ * Self-healing for a crash loop (Menawer, 2026-12-11: setup must fix itself, then report): if Underboss's code clone
+ * (config.json `source`) is behind GitHub, pull it and run its NEW manager's update, outside this process tree (the
+ * update stops this supervisor while it replaces the code, then starts it again). Returns what it did, for the report.
+ */
+function healByUpdating(label) {
+  const config = readJson(path.join(HOME, 'config.json'))
+  const source = config?.source
+  if (label !== config?.label || !source || !fs.existsSync(path.join(source, '.git'))) return 'no code clone to update'
+  const git = (...args) => spawnSync('git', ['-C', source, ...args], { encoding: 'utf8', timeout: 60_000, windowsHide: true })
+  if (git('fetch', '-q', 'origin').status !== 0) return "couldn't reach GitHub"
+  if (!(Number(git('rev-list', '--count', 'HEAD..FETCH_HEAD').stdout?.trim()) > 0)) return 'already the newest code'
+  if (git('pull', '-q', '--ff-only').status !== 0 && git('reset', '-q', '--hard', 'FETCH_HEAD').status !== 0) return "couldn't take the newest code"
+  const manager = path.join(source, 'plugin', 'scripts', 'voice.mjs')
+  if (!fs.existsSync(manager)) return 'newest code has no manager'
+  launch('underboss-heal', process.execPath, [manager, 'update', '--no-open'], { env: { VOICE_HOME: HOME, UB_HEALING: '1', UB_SELF_UPDATED: '1' } })
+  return 'newer code found: updating'
+}
+
 /** The supervisor itself: one per label; restarts the command whenever it stops. */
 async function supervise(label) {
   const spec = readJson(specFile(label))
@@ -176,6 +195,7 @@ async function supervise(label) {
   // 10 s on Menawer's PC and nobody saw it until we looked over SSH).
   const quickStops = []
   let reportedAt = 0
+  let healedAt = 0
   for (;;) {
     const startedAt = Date.now()
     const out = fs.openSync(log, 'a')
@@ -193,11 +213,22 @@ async function supervise(label) {
     fs.closeSync(out)
     if (code !== 0 && Date.now() - startedAt < 60_000) quickStops.push(Date.now())
     while (quickStops.length && quickStops[0] < Date.now() - 5 * 60_000) quickStops.shift()
-    if (quickStops.length >= 3 && Date.now() - reportedAt > 3_600_000) {
-      reportedAt = Date.now()
-      import('./report.mjs')
-        .then(({ sendReport, tail }) => sendReport({ step: label, message: `${label} keeps stopping on Windows: ${quickStops.length} times in 5 minutes (last exit code ${code})`, detail: tail(log, 40) }))
-        .catch(() => {})
+    if (quickStops.length >= 3 && Date.now() - healedAt > 3_600_000) {
+      // First try to fix it (a newer version may already have), then report what happened, once an hour each.
+      healedAt = Date.now()
+      let healed = ''
+      try {
+        healed = healByUpdating(label)
+      } catch (e) {
+        healed = `self-heal failed: ${e?.message ?? e}`
+      }
+      fs.appendFileSync(log, `--- ${new Date().toISOString()} ${label} keeps stopping; self-heal: ${healed}\n`)
+      if (Date.now() - reportedAt > 3_600_000) {
+        reportedAt = Date.now()
+        import('./report.mjs')
+          .then(({ sendReport, tail }) => sendReport({ step: label, message: `${label} keeps stopping on Windows: ${quickStops.length} times in 5 minutes (last exit code ${code}); self-heal: ${healed}`, detail: tail(log, 40) }))
+          .catch(() => {})
+      }
     }
     const now = path.join(RUN, `${label}.now`)
     const asked = fs.existsSync(now)
