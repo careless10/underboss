@@ -9,7 +9,7 @@ import env from '#start/env'
 import { featureState } from '#services/features'
 import { listHidden } from '#services/hidden'
 import { projectRoot } from '#services/paths'
-import { isOwner } from '#services/profile'
+import { isOwner, profile } from '#services/profile'
 import whatsappSession from '#services/whatsapp_session'
 
 /**
@@ -45,9 +45,12 @@ interface Config {
   number?: string // the chats kept here are this number's
 }
 
-export const WARNING =
-  "This isn't an official WhatsApp connection: your computer joins as one more linked device. WhatsApp doesn't allow that kind of app and can block a number that uses one, so don't use it for a number you can't afford to lose. " +
-  'Claude can then read your chats when you ask about them, and they are kept on your computer. Nothing is sent before you hear the message and say yes.'
+/** Short and calm (Menawer by voice, 2026-12-13), and still both facts: it's unofficial, and a number can be blocked. */
+export const WARNING = {
+  en: 'This is an unofficial WhatsApp connection. Normal personal use is usually fine, but WhatsApp can block a number, mostly for marketing or bulk messages.',
+  ar: 'هذا ربط غير رسمي مع واتساب. الاستعمال الشخصي العادي غالباً ما فيه مشكلة، بس واتساب ممكن يوقف الرقم، خصوصاً مع الرسايل التسويقية أو الكثيرة.',
+}
+const warning = () => (profile()?.languages[0]?.startsWith('ar') ? WARNING.ar : WARNING.en)
 const DRAFT_MS = 60 * 60_000
 const PER_HOUR = 20
 const OWN_NAMES = ['whatsapp', 'underboss-whatsapp']
@@ -104,11 +107,11 @@ export class WhatsApp {
     return path.join(projectRoot(), 'tools', 'whatsapp')
   }
   /**
-   * Not on Menawer's own bridge, which has his `whatsapp` session. Being built (2026-12-12): until it's finished only
-   * WHATSAPP_ADDON=on shows it, so a version published before that has no trace of it.
+   * Not on Menawer's own bridge, which has his `whatsapp` session. Everyone else sees it since 0.6.19 (a trial, off
+   * until they connect it); WHATSAPP_ADDON=off hides it.
    */
   get available() {
-    return !isOwner() && env.get('WHATSAPP_ADDON') === 'on'
+    return !isOwner() && env.get('WHATSAPP_ADDON') !== 'off'
   }
   get config(): Config | null {
     try {
@@ -150,7 +153,7 @@ export class WhatsApp {
       ...(this.#me && this.#state === 'on' ? { name: this.#me.name, number: `+${this.#me.jid.split('@')[0]}` } : {}),
       ...(this.#code && this.#state === 'code' ? { code: this.#code.code, until: this.#code.until } : {}),
       ...(this.#problem ? { problem: this.#problem } : {}),
-      warning: WARNING,
+      warning: warning(),
     }
   }
 
@@ -228,7 +231,7 @@ export class WhatsApp {
     if (!o.agreed && !(this.#warnedAt && this.#wires.spokeAfter(this.#warnedAt))) {
       this.#warnedAt ||= Date.now()
       const existing = o.fresh ? [] : await this.existing()
-      return { warn: WARNING, ask: 'Say this, then ask if they still want it, and for their WhatsApp number with its country code.', ...(existing.length ? { existing } : {}) }
+      return { warn: warning(), about: 'Claude reads their chats when they ask, and the chats are kept on this computer. Nothing is sent before they hear it and say yes.', ask: 'Say both in a calm tone, then ask if they want it, and for their WhatsApp number with its country code.', ...(existing.length ? { existing } : {}) }
     }
     const number = this.check(raw)
     this.#set('installing') // from this moment, so the app's page goes on looking
@@ -560,10 +563,10 @@ export function whatsappNotes(tool: string): string {
       [
         c
           ? 'Their WhatsApp was connected, and then disconnected from the phone, so nothing in it can be read or sent until they connect it again. When they want that:'
-          : "WhatsApp is an optional add-on and it's off. Never suggest it unprompted. When they want it, or ask for anything on WhatsApp, also when you see a session with such a name, start here:",
+          : "WhatsApp is an optional add-on on trial, and it's off. Never suggest it unprompted. When they want it, or ask for anything on WhatsApp, also when you see a session with such a name, start here:",
         `1. Run \`node ${tool} connect\` (Bash).`,
         `2. Only if it prints \`existing\`: they may already have a session linked to their WhatsApp. Ask that session with SendMessage whether it reads this person's WhatsApp (wake it if it's closed). It does: run \`node ${tool} use "<its name>"\`, and you're done, with no warning needed. It doesn't, or it can't be reached: say so in a few words and go on.`,
-        "3. It prints `warn`: say all of it plainly in their language, then ask whether they still want it and for their WhatsApp number with its country code (`state=question`).",
+        "3. It prints `warn` and `about`: say both in their language, calmly and no longer than they are, leaving out nothing in `warn`. Then ask whether they want it and for their WhatsApp number with its country code (`state=question`).",
         `4. After their yes: \`node ${tool} connect --new "+<number>"\` (up to 2 minutes the first time: say "One moment" first only if they're waiting in a conversation). It prints a \`code\`: put it in your reply exactly as printed, on its own line, and say where it goes: on their phone, WhatsApp, Settings, Linked devices, Link a device, "Link with phone number instead". It works for about 3 minutes. They can also do all of this in the app: Settings, WhatsApp.`,
         "5. You're told when it's connected. If the code ran out, run step 4 again.",
       ].join('\n')
