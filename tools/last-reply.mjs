@@ -14,7 +14,8 @@ import os from 'node:os'
 import path from 'node:path'
 
 const args = process.argv.slice(2)
-const target = args.find((a) => !a.startsWith('--'))
+// The name's words, quoted or not ("My puzzle game 2"); an option's value isn't one of them.
+const target = args.filter((a, i) => !a.startsWith('--') && !args[i - 1]?.startsWith('--')).join(' ').trim()
 const opt = (name, dflt) => {
   const i = args.indexOf(`--${name}`)
   return i >= 0 ? Number(args[i + 1]) : dflt

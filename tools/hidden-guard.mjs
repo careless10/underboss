@@ -29,7 +29,10 @@ if (input.tool_name === 'SendMessage') {
   const cmd = String(args.command ?? '')
   if (/revive\.(py|mjs)|compact\.mjs/.test(cmd)) {
     const words = cmd.toLowerCase().match(/[^\s"'=]+/g) ?? []
-    hit = names.find((n) => words.includes(n)) ?? null
+    // A name with spaces: the quoted text, or all the words after the script's name.
+    const quoted = [...cmd.toLowerCase().matchAll(/"([^"]*)"|'([^']*)'/g)].map((m) => (m[1] ?? m[2]).trim())
+    const rest = cmd.toLowerCase().replace(/^.*(?:revive\.(?:py|mjs)|compact\.mjs)["']?\s*/s, '').replace(/\s+--.*$/s, '').replace(/["'\\]/g, '').trim()
+    hit = names.find((n) => words.includes(n) || quoted.includes(n) || rest === n) ?? null
   }
 }
 if (!hit) process.exit(0)

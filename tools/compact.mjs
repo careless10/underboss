@@ -15,8 +15,9 @@ const out = (o) => {
   process.stdout.write(JSON.stringify(o) + '\n')
   process.exit(o.ok ? 0 : 1)
 }
-const name = (process.argv[2] ?? '').trim()
-if (!/^[\w.-]{1,120}$/.test(name)) out({ ok: false, error: 'Give the exact session name, e.g. fannan-orchestrator.' })
+// A name may have spaces ("My puzzle game 2"), quoted or not.
+const name = process.argv.slice(2).join(' ').trim()
+if (!name || name.length > 120) out({ ok: false, error: 'Give the exact session name, e.g. fannan-orchestrator.' })
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 let token = ''
 try {

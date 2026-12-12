@@ -18,6 +18,7 @@ import { projectRoot } from '#services/paths'
 import { notify, ring } from '#services/push'
 import { isHidden } from '#services/hidden'
 import { startCompact } from '#services/compact_flow'
+import { isSessionName } from '#services/session_name'
 import type { HttpContext } from '@adonisjs/core/http'
 
 const AuthController = () => import('#controllers/auth_controller')
@@ -62,9 +63,9 @@ router
           return response.accepted({ ok: true, backInS: 15 })
         })
         router.get('sessions', [SpeechController, 'sessions'])
-        router.post('sessions/:name/mode', [SpeechController, 'mode']).where('name', /^[\w.-]{1,120}$/)
-        router.post('sessions/:name/compact', [SpeechController, 'compact']).where('name', /^[\w.-]{1,120}$/)
-        router.post('sessions/:name/hidden', [SpeechController, 'hide']).where('name', /^[\w.-]{1,120}$/)
+        router.post('sessions/:name/mode', [SpeechController, 'mode'])
+        router.post('sessions/:name/compact', [SpeechController, 'compact'])
+        router.post('sessions/:name/hidden', [SpeechController, 'hide'])
         router.get('events', [EventsController, 'stream'])
         router.post('turns', [TurnsController, 'store'])
         router.post('turns/:id/segment', [TurnsController, 'segment']) // Smart Turn pieces (services/turn_segments.ts)
@@ -304,7 +305,7 @@ router.post('/local/reminders', async ({ request, response }) => {
 router.post('/local/compact', async ({ request, response }) => {
   if (!isLocal(request)) return response.forbidden({ error: 'Local only' })
   const name = String(request.input('name') ?? '').trim()
-  if (!/^[\w.-]{1,120}$/.test(name)) return response.badRequest({ error: 'Not a session name' })
+  if (!isSessionName(name)) return response.badRequest({ error: 'Not a session name' })
   if (isHidden(name)) return response.conflict({ error: `${name} is hidden in the Underboss app; show it again in the Sessions tab first.` })
   const r = await startCompact(name, 'voice')
   return r.ok ? { ok: true, queued: r.queued } : response.conflict({ error: r.error })

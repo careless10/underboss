@@ -45,7 +45,21 @@ export interface TurnRecord {
 type Status = 'starting' | 'ready' | 'restarting' | 'down'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
-const HEADER_RE = /^\s*\[\[\s*state\s*=\s*([a-z]+)(?:\s+target\s*=\s*([^\]\s]+))?\s*\]\]\s*/i
+// Everything up to the closing brackets belongs to the header: a chat made in the Claude app is named by its title, spaces
+// and all ("My puzzle game 2"), and a name may carry its own brackets ("wake test [9023e5]"). Before
+// 2026-12-12 a name with a space made the whole line show in Chat, be read aloud, and lose its state and session.
+const HEADER_RE = /^\s*\[\[\s*state\s*=\s*([a-z]*)(.*?)\]\](?!\])\s*/i
+const TARGET_RE = /\btarget\s*=\s*(.*)$/i
+
+/** The session a header names, as ListAgents spells it: no quotes, no "[9023e5]" address. Null for none. */
+function headerTarget(rest: string): string | null {
+  const name = (rest.match(TARGET_RE)?.[1] ?? '')
+    .trim()
+    .replace(/^["'\x60«“]+|["'\x60»”]+$/g, '')
+    .replace(/\s+\[[0-9a-f]{4,12}\]$/i, '')
+    .trim()
+  return name && name.toLowerCase() !== 'none' ? name : null
+}
 // `[[media: /abs/path]]` lines name images or videos to show on the phone (never spoken).
 const MEDIA_RE = /^[ \t]*\[\[\s*media\s*:\s*(.+?)\s*\]\][ \t]*$/gim
 // `[[link: https://… | title]]` lines become tappable buttons on the phone (never spoken).
@@ -110,7 +124,7 @@ export function parseReply(raw: string): {
   if (m) {
     const s = m[1].toLowerCase() as TurnState
     state = STATES.includes(s) ? s : 'info'
-    target = m[2] && m[2].toLowerCase() !== 'none' ? m[2] : null
+    target = headerTarget(m[2])
     text = raw.slice(m[0].length)
   }
   // Belt and braces for TTS: drop markdown the model might still emit.

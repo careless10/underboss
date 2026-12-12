@@ -10,6 +10,7 @@ import { LIVEG_VOICES } from '#services/liveg'
 import { listSessions, switchMode, SWITCHABLE_MODES, type SwitchableMode } from '#services/sessions'
 import { listAliases } from '#services/aliases'
 import { listHidden, setHidden } from '#services/hidden'
+import { sessionParam } from '#services/session_name'
 import { startCompact } from '#services/compact_flow'
 import { directSession, setDirect } from '#services/liveg'
 import hub from '#services/event_hub'
@@ -142,12 +143,14 @@ export default class SpeechController {
 
   /** POST /api/sessions/:name/mode { mode }: restart an idle session in another permission mode. */
   async mode({ params, request, response }: HttpContext) {
+    const name = sessionParam(params.name)
+    if (!name) return response.badRequest({ error: 'Not a session name' })
     const mode = String(request.input('mode') ?? '') as SwitchableMode
-    logger.info({ name: String(params.name), mode }, 'mode switch requested from the Voice app')
+    logger.info({ name, mode }, 'mode switch requested from the Voice app')
     if (!SWITCHABLE_MODES.includes(mode)) return response.badRequest({ error: `mode must be one of ${SWITCHABLE_MODES.join(', ')}` })
     try {
-      const r = await switchMode(String(params.name), mode)
-      logger.info({ name: String(params.name), mode, ok: r.ok, error: r.ok ? undefined : r.error }, 'mode switch from the Voice app')
+      const r = await switchMode(name, mode)
+      logger.info({ name, mode, ok: r.ok, error: r.ok ? undefined : r.error }, 'mode switch from the Voice app')
       return r.ok ? { ok: true, mode } : response.conflict({ error: r.error })
     } catch (error) {
       return response.internalServerError({ error: `Could not switch: ${(error as Error).message.slice(0, 200)}` })
@@ -159,7 +162,8 @@ export default class SpeechController {
    * be picked by voice or messaged by the coordinator), or show it again.
    */
   async hide({ params, request, response }: HttpContext) {
-    const name = String(params.name)
+    const name = sessionParam(params.name)
+    if (!name) return response.badRequest({ error: 'Not a session name' })
     const hidden = request.input('hidden')
     if (typeof hidden !== 'boolean') return response.badRequest({ error: 'hidden must be true or false' })
     setHidden(name, hidden)
@@ -173,8 +177,10 @@ export default class SpeechController {
    * (keeps its mode). Starts it and replies; the rest runs in the background.
    */
   async compact({ params, response }: HttpContext) {
+    const name = sessionParam(params.name)
+    if (!name) return response.badRequest({ error: 'Not a session name' })
     try {
-      const r = await startCompact(String(params.name), 'app')
+      const r = await startCompact(name, 'app')
       return r.ok ? { ok: true, queued: r.queued } : response.conflict({ error: r.error })
     } catch (error) {
       return response.internalServerError({ error: `Could not compact: ${(error as Error).message.slice(0, 200)}` })

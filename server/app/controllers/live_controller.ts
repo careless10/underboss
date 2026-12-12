@@ -7,6 +7,7 @@ import live, { LIVE_VOICES } from '#services/live'
 import { issueTicket, LIVEG_VOICES, setDirect } from '#services/liveg'
 import { isHidden } from '#services/hidden'
 import { projectRoot } from '#services/paths'
+import { isSessionName } from '#services/session_name'
 import { SpeechError } from '#services/speech'
 import { listLines } from '#services/transcript'
 import env from '#start/env'
@@ -36,7 +37,7 @@ export default class LiveController {
   async direct({ request, response }: HttpContext) {
     const raw = request.input('session')
     const session = raw == null || raw === '' ? null : String(raw).trim()
-    if (session !== null && !/^[\w.-]{1,120}$/.test(session)) return response.badRequest({ error: 'Not a session name' })
+    if (session !== null && !isSessionName(session)) return response.badRequest({ error: 'Not a session name' })
     if (isHidden(session)) return response.conflict({ error: `${session} is hidden; show it again under Sessions in the ☰ menu on the Live screen first.` })
     setDirect(session)
     return { session }
