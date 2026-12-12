@@ -10,7 +10,6 @@ import { LIVEG_VOICES } from '#services/liveg'
 import { listSessions, switchMode, SWITCHABLE_MODES, type SwitchableMode } from '#services/sessions'
 import { listAliases } from '#services/aliases'
 import { listHidden, setHidden } from '#services/hidden'
-import { terminalTarget } from '#services/terminal'
 import { startCompact } from '#services/compact_flow'
 import { directSession, setDirect } from '#services/liveg'
 import hub from '#services/event_hub'
@@ -152,11 +151,6 @@ export default class SpeechController {
     } catch (error) {
       return response.internalServerError({ error: `Could not switch: ${(error as Error).message.slice(0, 200)}` })
     }
-  }
-
-  /** GET /api/terminal: the ssh:// link for "Terminal on Mac" (over Tailscale), or why there's none. */
-  async terminal() {
-    return terminalTarget()
   }
 
   /**

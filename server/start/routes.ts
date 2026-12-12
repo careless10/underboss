@@ -64,7 +64,6 @@ router
         router.post('sessions/:name/mode', [SpeechController, 'mode']).where('name', /^[\w.-]{1,120}$/)
         router.post('sessions/:name/compact', [SpeechController, 'compact']).where('name', /^[\w.-]{1,120}$/)
         router.post('sessions/:name/hidden', [SpeechController, 'hide']).where('name', /^[\w.-]{1,120}$/)
-        router.get('terminal', [SpeechController, 'terminal'])
         router.get('events', [EventsController, 'stream'])
         router.post('turns', [TurnsController, 'store'])
         router.post('turns/:id/segment', [TurnsController, 'segment']) // Smart Turn pieces (services/turn_segments.ts)
@@ -127,9 +126,15 @@ router
           return { ok: browserResult(id, String(request.input('result') ?? '')) }
         })
         // A paid Dhai Voice account's balance (docs/relay-billing-plan.md 7.1): { relay: false } on a bridge with its own keys.
-        router.get('account', async () => {
+        router.get('account', async ({ request }) => {
           const { accountSummary } = await import('#services/relay')
-          return accountSummary()
+          return accountSummary(undefined, request.input('fresh') === '1')
+        })
+        // The ☰ menu's "Console" and Live's "Check balance" (2026-12-12): a one-time link to this person's page on underbossai.com.
+        router.post('underboss/console', async ({ response }) => {
+          const { consoleLink } = await import('#services/underboss_invites')
+          const r = await consoleLink()
+          return response.status(r.status).send(r.body)
         })
         // Underboss invites from the Live screen's ☰ menu (2026-12-11): through this computer's own Underboss link
         // (its member token, or the owner's admin key on Menawer's Mac), so the app needs no site sign-in

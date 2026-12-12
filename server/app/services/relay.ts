@@ -117,11 +117,13 @@ async function perMinute(url: string, fetcher: typeof fetch) {
  * asked at most once a minute, plus the last balance seen and `minutes: {voice, pro}`: about how long that lasts
  * in each mode (the app's ☰ menu shows it as time, never as money: Menawer 2026-12-11, "the app is free, only voice
  * costs, so the balance must be visible"; App Review: no prices or buying in the app).
+ * `fresh` (the app's "No credit left", 2026-12-12): asks again after 3 s instead of a minute, for credit that was
+ * just added or just ran out.
  */
-export async function accountSummary(fetcher: typeof fetch = fetch): Promise<Record<string, unknown>> {
+export async function accountSummary(fetcher: typeof fetch = fetch, fresh = false): Promise<Record<string, unknown>> {
   const relay = relayConfig()
   if (!relay) return { relay: false }
-  if (Date.now() - fetchedAt > 60_000) {
+  if (Date.now() - fetchedAt > (fresh ? 3_000 : 60_000)) {
     fetchedAt = Date.now()
     try {
       const res = await fetcher(`${relay.url}/v1/account`, { headers: { Authorization: `Bearer ${relay.token}` }, signal: AbortSignal.timeout(8000) })

@@ -147,3 +147,18 @@ export async function cancelInvite(code: string, root?: string): Promise<Result>
   if (r.status !== 200) return failure(r)
   return { status: 200, body: { ok: true, invitesLeft: r.body.invitesLeft ?? null } }
 }
+
+/**
+ * A link that opens this person's web page (underbossai.com/console) already signed in: works once, for 10 minutes. The
+ * app asks for it and opens it in the phone's browser, so nobody signs in on the site (Menawer, 2026-12-12). It is a
+ * sign-in secret: never logged.
+ */
+export async function consoleLink(root?: string): Promise<Result> {
+  const link = await underbossLink(root)
+  if (!link) return { status: 409, body: { error: 'not_linked', message: String(NOT_LINKED.body.message) } }
+  const r = await ask(link, 'POST', link.kind === 'owner' ? '/admin/login-link' : '/api/me/web-link', { to: 'console' })
+  if (r.status !== 200) return failure(r)
+  const url = typeof r.body.url === 'string' ? r.body.url : ''
+  if (!url.startsWith(`${serverUrl()}/`)) return { status: 502, body: { error: 'bad_link', message: 'Underboss answered something unexpected. Try again in a minute.' } }
+  return { status: 200, body: { url } }
+}
