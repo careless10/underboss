@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import app from '@adonisjs/core/services/app'
 import env from '#start/env'
+import { OWNER, userName } from '#services/user_name'
 
 /**
  * Spelling hints for speech-to-text (project and session names…), plus phrase replacements.
@@ -34,12 +35,14 @@ function projectFile() {
   return null
 }
 
-function superwhisperFile() {
-  const configured = env.get('SUPERWHISPER_SETTINGS')
+export function superwhisperFile(name = userName(), configured = env.get('SUPERWHISPER_SETTINGS')) {
   if (configured === '') return null
   // Tests never read his Documents: the test runner's Node has no macOS permission there, and the synchronous read
   // then waits on the privacy prompt forever (the whole suite hung on 2026-12-10). The project copy is enough.
   if (configured === undefined && process.env.NODE_ENV === 'test') return null
+  // On anyone else's computer, only when they ask for it: reading Documents brings up macOS's permission window, and the
+  // read waits on it, so the bridge froze on the first recording until its watchdog restarted it (seen 2026-12-12).
+  if (configured === undefined && name !== OWNER) return null
   return (configured || '~/Documents/superwhisper/settings/settings.json').replace(/^~/, os.homedir())
 }
 

@@ -18,12 +18,14 @@ import { cleanTranscript, transcribe, transcriptionPrompt, SpeechError } from '#
 import { sessionVocabulary } from '#services/sessions'
 import { directSession } from '#services/liveg'
 import { attachedLines, findAttachment } from '#services/attachments'
+import { noteToWav } from '#services/voice_note'
 import { addSegment, joinTurn, SegmentError } from '#services/turn_segments'
 import { MIN_SPEECH_MS, speechInWav } from '#services/speech_vad'
 import {
   finishTurn,
   livePiecesEnabled,
   loudestDb,
+  plausibleFor,
   plausibleText,
   startPiece,
   trimSilence,
@@ -79,6 +81,30 @@ const wavTranscriber =
     }
     return r
   }
+/**
+ * A voice note from Chat (or Tap): m4a, minutes long, with pauses. On a Mac it's unpacked for the same checks as above,
+ * and sent on without the silence around his words when there's a second or more of it. Where it can't be unpacked,
+ * `heardMs` (how long the phone heard him) decides whether that many words can be his.
+ */
+async function transcribeNote(buf: Buffer, name: string, type: string, vocab: string[], heardMs: number | null) {
+  const wav = await noteToWav(buf)
+  if (wav && (await noSpeech(wav))) return { text: '', empty: true }
+  const cut = wav ? trimSilence(wav) : null
+  const trimmed = wav && cut && wav.length - cut.length > 32_000 && cut.length < 8_000_000 // 1 s; a long one stays small as m4a
+  const r = trimmed
+    ? await transcribe(cut, 'speech.wav', 'audio/wav', vocab)
+    : await transcribe(buf, name, type, vocab)
+  if (r.empty) return r
+  const p = wav ? plausibleText(r.text, wav) : heardMs === null ? null : plausibleFor(r.text, heardMs)
+  if (p && !p.ok) {
+    logger.warn(
+      { words: p.words, letters: p.letters, voicedMs: p.voicedMs, unpacked: Boolean(wav) },
+      'transcription: voice note dropped, far too many words for the sound recorded'
+    )
+    return { text: '', empty: true }
+  }
+  return r
+}
 const isWav = (name: string, type: string) => /wav/i.test(type) || /\.wav$/i.test(name)
 /** The line OpenAI wrote from his transcript, to the phone (turn.quick, not replayed: it's only worth saying now) and the log. */
 function sendQuickLine(
@@ -245,6 +271,8 @@ export default class TurnsController {
           const name = audio.clientName || `speech.${audio.extname || 'm4a'}`
           const type = mime
           const pieces = Number(request.input('segments') ?? 0)
+          const heard = request.input('heard_ms') // voice notes, from the app of 2026-12-12 on
+          const heardMs = heard !== undefined && Number.isFinite(Number(heard)) ? Number(heard) : null
           if ((pieces > 0 || isWav(name, type)) && geminiTranscribesHandsFree()) {
             const whole = pieces > 0 ? joinTurn(id, pieces, buf) : buf // throws 409 with the missing pieces
             job = sessionVocabulary().then((vocab) => geminiTurn(id, whole, vocab))
@@ -290,7 +318,7 @@ export default class TurnsController {
             job = sessionVocabulary().then((vocab) =>
               isWav(name, type)
                 ? wavTranscriber(vocab)(buf, '')
-                : transcribe(buf, name, type, vocab)
+                : transcribeNote(buf, name, type, vocab, heardMs)
             )
           }
           inflight.set(key, job)

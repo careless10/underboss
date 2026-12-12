@@ -112,15 +112,19 @@ export function trimSilence(wav: Buffer): Buffer {
 export const MAX_WORDS_PER_S = 6
 export const MAX_LETTERS_PER_S = 30
 export function plausibleText(text: string, wav: Buffer): { ok: boolean; words: number; letters: number; voicedMs: number } {
-  const words = text.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length
-  const letters = (text.match(/[\p{L}\p{N}]/gu) ?? []).length
   let voicedMs = 0
   try {
     const frames = levels(wav)
     voicedMs = voicedMs_(frames, Math.max(...frames))
   } catch {
-    return { ok: true, words, letters, voicedMs }
+    return { ...plausibleFor(text, 0), ok: true }
   }
+  return plausibleFor(text, voicedMs)
+}
+/** The same for a recording that was measured somewhere else (a voice note's `heardMs`, from the phone). */
+export function plausibleFor(text: string, voicedMs: number): { ok: boolean; words: number; letters: number; voicedMs: number } {
+  const words = text.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length
+  const letters = (text.match(/[\p{L}\p{N}]/gu) ?? []).length
   const seconds = Math.max(0.1, voicedMs / 1000)
   const tooManyWords = words >= 4 && words / seconds > MAX_WORDS_PER_S
   const tooManyLetters = letters >= 20 && letters / seconds > MAX_LETTERS_PER_S
