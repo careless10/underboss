@@ -15,9 +15,12 @@ import { handsFreeCanAct } from '#services/presence'
  * the call first and come here only without one.
  */
 
-/** Google Maps directions, kept in Kuwait unless he named somewhere else (the Live voice's open_directions). */
-export function mapsUrl(destination: string) {
-  const place = /kuwait|الكويت/i.test(destination) ? destination : `${destination}, Kuwait`
+/** This computer is in Kuwait, by its clock: a place named without a country is a place in Kuwait. */
+export const inKuwait = () => Intl.DateTimeFormat().resolvedOptions().timeZone === 'Asia/Kuwait'
+
+/** Google Maps directions. In Kuwait they stay in Kuwait; elsewhere (customers) Google looks near the phone. */
+export function mapsUrl(destination: string, kuwait = inKuwait()) {
+  const place = !kuwait || /kuwait|الكويت/i.test(destination) ? destination : `${destination}, Kuwait`
   return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(place)}&travelmode=driving`
 }
 

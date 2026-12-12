@@ -49,8 +49,8 @@ export default class PushController {
   async testCall({ request }: HttpContext) {
     const text = String(request.input('text') || 'This is a test call from Underboss. Everything is working.').slice(0, 500)
     const seconds = Math.min(60, Math.max(0, Number(request.input('seconds')) || 0))
-    if (!seconds) return { rang: await ring(text, 'voice', { always: true }) }
-    setTimeout(() => ring(text, 'voice', { always: true }).catch(() => 0), seconds * 1000)
+    if (!seconds) return { rang: await ring(text, null, { always: true }) }
+    setTimeout(() => ring(text, null, { always: true }).catch(() => 0), seconds * 1000)
     return { rang: 0, in: seconds }
   }
 

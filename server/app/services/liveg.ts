@@ -23,7 +23,7 @@ import { listDenials } from '#services/denials'
 import { allowDenial } from '#services/allow_flow'
 import { isHidden, listHidden } from '#services/hidden'
 import { addReminder, cancelReminder, localNow, pendingReminders, reminderTime, remindersEnabled, spokenWhen } from '#services/reminders'
-import { browseViaHandsFree, mapsUrl, phoneActionsReachable, sendLink, sendMaps } from '#services/phone_actions'
+import { browseViaHandsFree, inKuwait, mapsUrl, phoneActionsReachable, sendLink, sendMaps } from '#services/phone_actions'
 
 /**
  * "Live G": a trial of Gemini Live next to the OpenAI Live mode.
@@ -770,17 +770,17 @@ export class Relay {
                   {
                     name: 'open_directions',
                     description:
-                      'Open Google Maps driving directions on his phone ("take me to…", "ودني…"). Pass the place as he said it, plus "Kuwait" if he gave no area.',
+                      `Open Google Maps driving directions on his phone ("take me to…", "ودني…"). Pass the place as he said it${inKuwait() ? ', plus "Kuwait" if he gave no area' : ''}.`,
                     parameters: {
                       type: 'OBJECT',
-                      properties: { destination: { type: 'STRING', description: 'The place, e.g. "The Avenues Mall, Kuwait".' } },
+                      properties: { destination: { type: 'STRING', description: inKuwait() ? 'The place, e.g. "The Avenues Mall, Kuwait".' : 'The place, with its city if he said one.' } },
                       required: ['destination'],
                     },
                   },
                   {
                     name: 'open_link',
                     description:
-                      'Open a web page in Safari on his phone. Only a full https:// address you were given; never guess one (ask ask_claude for it).',
+                      'Open a web page in the browser on his phone. Only a full https:// address you were given; never guess one (ask ask_claude for it).',
                     parameters: {
                       type: 'OBJECT',
                       properties: {
@@ -1093,7 +1093,7 @@ export class Relay {
         if (c.name === 'open_directions') {
           // Hand off to the Google Maps app with the destination filled in (the phone opens it).
           const destination = String(c.args?.destination ?? '').trim().slice(0, 200)
-          const url = mapsUrl(destination) // kept in Kuwait unless he named somewhere else
+          const url = mapsUrl(destination)
           this.#log('info', 'open_directions', { destination })
           this.#toPhone({ type: 'open_maps', destination, url })
           const result = destination

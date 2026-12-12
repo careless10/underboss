@@ -13,6 +13,7 @@ import app from '@adonisjs/core/services/app'
 import server from '@adonisjs/core/services/server'
 import logger from '@adonisjs/core/services/logger'
 import env from '#start/env'
+import { wsOriginOk } from '#services/ws_origin'
 import { Relay, redeemTicket } from '#services/liveg'
 
 app.ready(() => {
@@ -22,10 +23,7 @@ app.ready(() => {
   http.on('upgrade', (req, socket, head) => {
     const url = new URL(req.url ?? '/', 'http://localhost')
     if (url.pathname !== '/api/liveg/ws') return
-    const expected = env.get('PUBLIC_ORIGIN')
-    const origin = req.headers.origin
-    const host = req.headers['x-forwarded-host'] ?? req.headers.host
-    const originOk = expected ? origin === expected : !origin || new URL(origin).host === host
+    const originOk = wsOriginOk(req, env.get('PUBLIC_ORIGIN'))
     if (!originOk || !redeemTicket(url.searchParams.get('ticket'))) {
       socket.write('HTTP/1.1 403 Forbidden\r\n\r\n')
       return socket.destroy()
