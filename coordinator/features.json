@@ -1,6 +1,6 @@
 {
   "about": "What Underboss can do: the one list its helper reads at every start (server/app/services/features.ts). Change it together with the feature. bin/publish-plugin.mjs refuses to publish until `checkedFor` is the plugin's version, so read the whole list through before setting it. Plain words for the person; no bugs, no internals. `for`: customers (everyone but Menawer's own bridge) or owner; left out = both. `state`: a switch features.ts looks up when the helper starts. `since`: the version it came in, for \"what's new\".",
-  "checkedFor": "0.6.19",
+  "checkedFor": "0.6.20",
   "features": [
     { "id": "voice", "name": "Voice", "what": "Talk hands-free: they speak, pause, and hear the answer. It keeps listening while Claude works. The cheaper way to talk.", "how": "Live tab, Voice at the top right, tap the circle." },
     { "id": "pro", "name": "Pro", "what": "A live call that answers straight away and can be talked over. Costs about 2 to 3 times as much as Voice.", "how": "Live tab, Pro at the top right, tap the circle." },
@@ -9,7 +9,7 @@
     { "id": "sessions", "name": "Their Claude sessions", "what": "Hear what each one is doing, pass on requests, get answers and results back, reopen a closed background one.", "how": "Just ask. The list is in the menu (top left of Live) under Sessions, where one can also get a nickname, be hidden, or change its mode. A chat made in the Claude app can only be reopened there." },
     { "id": "direct", "name": "Talk to one session", "what": "Everything they say goes to that session until they go back to normal.", "how": "Tap its robot on the Live tab, then Talk to this agent; or in a call say \"talk directly to\" and its name." },
     { "id": "needs-you", "name": "Needs you", "what": "The sessions waiting for an answer right now.", "how": "Menu, Needs you." },
-    { "id": "permissions", "name": "Permission requests", "what": "When a session asks for permission, a card appears on the phone to allow or refuse. Only they can answer it, never you.", "how": "The card in the app. Recent refusals and their own allow rules: menu, Permissions." },
+    { "id": "permissions", "name": "Permission requests", "what": "When a session asks for permission, a card appears on the phone to allow or refuse. It says in one plain line what the session wants, with the exact command behind Details. Only they can answer it, never you.", "how": "The card in the app. Recent refusals and their own allow rules: menu, Permissions." },
     { "id": "pictures", "name": "Pictures from sessions", "what": "Pictures and videos a session made show in Chat and on the Live tab, with buttons when it asks them to choose.", "how": "Say \"show me\"; everything stays in the Bucket tab under Media." },
     { "id": "open", "name": "Links and directions", "what": "Opens a web page, or Google Maps with directions, on their phone.", "how": "Ask during a conversation." },
     { "id": "reminders", "name": "Reminders and alarms", "what": "Rings at the time they say. They show in the Calendar tab, where they can be cancelled.", "how": "\"Remind me at five to call Ali.\"", "state": "reminders" },

@@ -1,4 +1,5 @@
 import type { Ask } from '#services/permissions'
+import type { Plain } from '#services/plain_words'
 import type { VoiceLine } from '#services/transcript'
 import { EventEmitter } from 'node:events'
 
@@ -11,12 +12,15 @@ import { EventEmitter } from 'node:events'
 export type TurnSource = 'voice' | 'text' | 'live'
 export type TurnState = 'answer' | 'question' | 'sent' | 'ack' | 'done' | 'blocked' | 'error' | 'info'
 
+/** A request allowed from the app: Chat shows `text` as one line, and this behind Details (services/allow_flow.ts). */
+export type Allowed = { session: string; refusedAt: number; tool: string; request: string; rule: string; risk?: string }
+
 export type HubEventBody =
   | { type: 'coordinator'; status: 'starting' | 'ready' | 'restarting' | 'down'; detail?: string }
   /** How full the coordinator's context is: tokens now, and where the bridge compacts it. */
   | { type: 'coordinator.context'; tokens: number; limit: number; compacting: boolean }
   /** `note`: a voice note sent in Chat, shown and played as one (services/voice_note.ts); `text` is its words. */
-  | { type: 'turn.queued'; id: string; text: string; source: TurnSource; note?: { secs: number; wave: string } }
+  | { type: 'turn.queued'; id: string; text: string; source: TurnSource; note?: { secs: number; wave: string }; allowed?: Allowed }
   | {
       type: 'live'
       status: 'connecting' | 'started' | 'closed'
@@ -72,6 +76,10 @@ export type HubEventBody =
   | { type: 'permission.resolved'; id: string; decision: 'allow' | 'deny' | 'always' | null }
   /** Auto mode blocked something (the PermissionDenied hook): the app's "Recently denied" reloads. */
   | { type: 'denial'; id: string }
+  /** Its plain words are ready (services/plain_words.ts), or a rule's (`rules`): an open Permissions page reloads. */
+  | { type: 'denial.plain'; id: string }
+  /** A waiting card's plain words are ready. */
+  | { type: 'permission.plain'; id: string; plain: Plain; line: string }
   /** A compact from the Voice app moved on (the robot shows it and is locked until done or failed). */
   | { type: 'session.compact'; name: string; step: 'queued' | 'bracing' | 'compacting' | 'done' | 'failed'; detail?: string }
   /** A line of the call transcript (what Gemini heard, what the voice said, what it asked Claude). */

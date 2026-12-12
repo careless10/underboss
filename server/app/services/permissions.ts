@@ -2,8 +2,10 @@ import { randomBytes } from 'node:crypto'
 import logger from '@adonisjs/core/services/logger'
 import env from '#start/env'
 import hub from '#services/event_hub'
+import { explainWithin, generic, plainNow, wantsLine, type Plain, type PlainRequest } from '#services/plain_words'
 import { userName } from '#services/user_name'
 import { notify } from '#services/push'
+import { fullAction } from '#services/denials'
 
 /**
  * Permission prompts answered from the Voice app. A Claude Code `PermissionRequest` hook
@@ -30,6 +32,10 @@ export interface Ask {
   summary: string
   /** More of it (the full command, the start of a file), for the card's details. */
   detail: string
+  /** What it would do, in plain words in the person's language; null until it's written (a few seconds). */
+  plain?: Plain | null
+  /** The card's one line: the plain words, or just what kind of thing it is. Not for questions and computer use. */
+  line?: string
   questions?: AskQuestion[]
   /** Claude Code suggested a rule for "Always allow" (e.g. allow this command from now on). */
   canAlways: boolean
@@ -61,10 +67,12 @@ const waitMs = () => (env.get('PERMISSION_WAIT_SECONDS') ?? 300) * 1000
 const clampWait = (seconds?: number) => (seconds && Number.isFinite(seconds) ? Math.min(1800, Math.max(60, seconds)) * 1000 : waitMs())
 const publicAsk = ({ input, suggestions, answer, waiters, timer, onAnswer, ...ask }: Pending): Ask => ask
 
+/** How long a notification waits for the plain words. */
+const PLAIN_WAIT_MS = 8000
 const oneLine = (s: unknown, n = 160) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n)
 
 function describe(tool: string, ti: Record<string, any>) {
-  if (tool === 'Bash') return { summary: oneLine(ti.command), detail: String(ti.command ?? '').slice(0, 2000) }
+  if (tool === 'Bash') return { summary: oneLine(ti.command), detail: fullAction(tool, ti) }
   if (tool === 'Write') return { summary: `Write ${ti.file_path}`, detail: String(ti.content ?? '').slice(0, 1500) }
   if (tool === 'Edit' || tool === 'MultiEdit') return { summary: `Edit ${ti.file_path}`, detail: String(ti.new_string ?? JSON.stringify(ti.edits ?? '')).slice(0, 1500) }
   if (tool === 'WebFetch') return { summary: `Fetch ${ti.url}`, detail: oneLine(ti.prompt, 500) }
@@ -88,6 +96,8 @@ export function createAsk(input: Record<string, any>, session: string, waitSecon
     : undefined
   const { summary, detail } = isQuestion ? { summary: oneLine(questions![0]?.question), detail: '' } : describe(tool, ti)
   const suggestions = Array.isArray(input.permission_suggestions) ? input.permission_suggestions : []
+  const request: PlainRequest = { tool, text: fullAction(tool, ti), claims: typeof ti.description === 'string' ? ti.description : undefined }
+  const plain = isQuestion ? null : plainNow(request)
   const id = randomBytes(8).toString('hex')
   const now = Date.now()
   const p: Pending = {
@@ -98,6 +108,7 @@ export function createAsk(input: Record<string, any>, session: string, waitSecon
     kind: isQuestion ? 'question' : 'permission',
     summary,
     detail,
+    ...(isQuestion ? {} : { plain, line: wantsLine(plain ?? generic(request)) }),
     questions,
     canAlways: !isQuestion && suggestions.length > 0,
     at: now,
@@ -110,12 +121,21 @@ export function createAsk(input: Record<string, any>, session: string, waitSecon
   pending.set(id, p)
   logger.info({ id, session: p.session, tool, summary: summary.slice(0, 80) }, 'permissions: asked')
   hub.publish({ type: 'permission.asked', ask: publicAsk(p) })
-  notify({
-    title: isQuestion ? `${p.session} has a question` : `${p.session} needs your OK`,
-    body: summary || tool,
-    tag: `permission-${id}`,
-  }).catch(() => {})
+  if (isQuestion) notify({ title: `${p.session} has a question`, body: summary || tool, tag: `permission-${id}` }).catch(() => {})
+  else void sayPlainly(p, request)
   return publicAsk(p)
+}
+
+/** The plain words for a card that's already up, then its notification (it used to carry the raw command). */
+async function sayPlainly(p: Pending, request: PlainRequest) {
+  const plain = p.plain ?? (await explainWithin(request, PLAIN_WAIT_MS).catch(() => null))
+  if (pending.get(p.id) !== p || p.answer) return // answered meanwhile: nothing left to tell
+  if (plain && !p.plain) {
+    p.plain = plain
+    p.line = wantsLine(plain)
+    hub.publish({ type: 'permission.plain', id: p.id, plain, line: p.line })
+  }
+  notify({ title: `${p.session} needs your OK`, body: [p.line, plain?.risk].filter(Boolean).join('\n'), tag: `permission-${p.id}` }).catch(() => {})
 }
 
 /**

@@ -34,12 +34,15 @@ async function main() {
   const what = String(ti.command ?? ti.file_path ?? ti.url ?? input.tool_name ?? '').replace(/\s+/g, ' ').slice(0, 160)
 
   // The Voice app's "Recently denied" list (the bridge keeps it; best effort).
-  await fetch(`http://127.0.0.1:${port}/local/denied`, {
+  const told = await fetch(`http://127.0.0.1:${port}/local/denied`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-local-token': token },
     body: JSON.stringify({ input }),
     signal: AbortSignal.timeout(3000),
-  }).catch(() => {})
+  })
+    .then((r) => (r.ok ? r.json() : null))
+    .catch(() => null)
+  if (told?.notified) return // the bridge sends the notification, in plain words
 
   await fetch(`http://127.0.0.1:${port}/local/notify`, {
     method: 'POST',

@@ -349,6 +349,10 @@ function VoiceApp({ onSignedOut }: { onSignedOut: () => void }) {
         case 'permission.resolved':
           setAsks((l) => l.filter((a) => a.id !== e.id))
           return
+        case 'permission.plain':
+          setAsks((l) => l.map((a) => (a.id === e.id ? { ...a, plain: e.plain, line: e.line } : a)))
+          return
+        case 'denial.plain':
         case 'denial':
           setDenialsVersion((v) => v + 1)
           return

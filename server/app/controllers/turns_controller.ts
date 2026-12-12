@@ -421,7 +421,7 @@ export default class TurnsController {
     if (saidLine) text = `${text}\n${alreadySaid(saidLine)}`
 
     try {
-      const { turn, duplicate } = coordinator.submit(id, text, source, shown, note ?? undefined)
+      const { turn, duplicate } = coordinator.submit(id, text, source, shown, note ? { note } : undefined)
       if (note) await noteWasSent(id)
       return response.accepted({ duplicate, turn })
     } catch (error) {

@@ -8,6 +8,7 @@ import logger from '@adonisjs/core/services/logger'
 import env from '#start/env'
 import hub from '#services/event_hub'
 import { projectRoot } from '#services/paths'
+import { alsoPlain, explain, generic, plainNow, wantsLine, type Plain, type PlainRequest } from '#services/plain_words'
 import { userName } from '#services/user_name'
 
 const run = promisify(execFile)
@@ -25,13 +26,21 @@ export interface Denial {
   sessionId: string
   cwd: string | null
   tool: string
-  /** The command, file or address it tried. */
+  /** The command, file or address it tried, on one line and cut short. */
   action: string
+  /** All of it, as the session wrote it (Details, and what the coordinator passes on). */
+  full: string
+  /** What it would do, in plain words in the person's language; null until it's explained. */
+  plain: Plain | null
+  /** The card's one line: those words, or just what kind of thing it is. */
+  line: string
   /** The auto-mode category ("Self-Modification", "Interfere With Workloads"), or how it was blocked. */
   reason: string
   /** The rule it hit, from `claude auto-mode config`: soft (can be allowed), hard (never), server (Anthropic's check). */
   rule: { kind: 'soft' | 'hard' | 'server' | 'unknown'; text: string | null }
   at: number
+  /** Refused a while ago: the session may have moved on, so it isn't offered as new. */
+  old: boolean
   allowed: boolean
   /** A narrow rule to add for "Allow from now on" (he can edit it before confirming). */
   draft: string
@@ -42,13 +51,15 @@ const HOME = os.homedir()
 const PROJECTS = () => process.env.CLAUDE_PROJECTS_DIR || path.join(HOME, '.claude', 'projects')
 const SESSIONS = () => process.env.CLAUDE_SESSIONS_DIR || path.join(HOME, '.claude', 'sessions')
 const SETTINGS = () => process.env.CLAUDE_USER_SETTINGS || path.join(HOME, '.claude', 'settings.json')
-const ALLOWED_FILE = () => path.join(projectRoot(), 'storage', 'denials-allowed.json')
+const ALLOWED_FILE = () => process.env.DENIALS_ALLOWED_FILE || path.join(projectRoot(), 'storage', 'denials-allowed.json')
 const WINDOW_MS = 24 * 3600_000
+export const OLD_MS = 6 * 3600_000
+const MAX_FULL = 20_000
 // How Claude Code words an auto-mode denial in the blocked call's (error) result.
 const DENIED_RE = /^\s*Permission for this action was denied by the Claude Code auto mode classifier/
 
-type Raw = Omit<Denial, 'session' | 'rule' | 'allowed' | 'draft'> & { toolUseId: string }
-type FileScan = { size: number; offset: number; rest: string; skipPartial?: boolean; uses: Map<string, { name: string; input: any }>; found: Raw[]; cwd: string | null }
+type Raw = Omit<Denial, 'session' | 'rule' | 'allowed' | 'draft' | 'plain' | 'line' | 'old'> & { toolUseId: string; claims?: string }
+type FileScan = { size: number; offset: number; rest: string; skipPartial?: boolean; uses: Map<string, { name: string; input: any }>; found: Raw[]; cwd: string | null; title: string | null }
 const CHUNK = 8 * 1024 * 1024
 const TAIL_BYTES = 64 * 1024 * 1024
 const MAX_LINE = 32 * 1024 * 1024
@@ -66,6 +77,17 @@ export function describeAction(tool: string, input: any): string {
   return oneLine(`${JSON.stringify(i)}`, 200)
 }
 
+/** The whole request: the command with its line breaks, a file change with its path, or a tool's arguments. */
+export function fullAction(tool: string, input: any): string {
+  const i = input ?? {}
+  const text =
+    tool === 'Bash' && typeof i.command === 'string' ? i.command
+    : i.file_path ? [String(i.file_path), i.old_string !== undefined ? `replace:\n${i.old_string}\nwith:\n${i.new_string ?? ''}` : (i.content ?? (i.edits ? JSON.stringify(i.edits, null, 1) : ''))].filter(Boolean).join('\n')
+    : i.url ? [String(i.url), i.prompt].filter(Boolean).join('\n')
+    : JSON.stringify(i, null, 1)
+  return text.length > MAX_FULL ? `${text.slice(0, MAX_FULL)}\n[… ${text.length - MAX_FULL} more characters]` : text
+}
+
 /** "[Self-Modification]" → that label; Anthropic's server-side check gives no label. */
 export function reasonOf(text: string): string {
   const label = text.match(/Reason:\s*\[([^\]]+)\]/)?.[1]
@@ -75,8 +97,18 @@ export function reasonOf(text: string): string {
   return oneLine(text.match(/Reason:\s*([^.]+)/)?.[1] ?? 'Auto mode', 80)
 }
 
+const claimsOf = (input: any) => (typeof input?.description === 'string' ? input.description : undefined)
+
 /** One transcript line: remember tool calls (for their name and input) and collect denials. */
-function scanLine(s: FileScan, sessionId: string, line: string, fileTime: number) {
+function scanLine(s: FileScan, sessionId: string, line: string) {
+  // The name the session was given: the list of running sessions doesn't know it once the session is closed.
+  if (line.length < 2000 && line.includes('"custom-title"')) {
+    try {
+      const r = JSON.parse(line)
+      if (r.type === 'custom-title' && typeof r.customTitle === 'string' && r.customTitle.trim()) s.title = r.customTitle.trim()
+    } catch {}
+    return
+  }
   // Only lines that can matter; the rest (long tool output, pasted images) isn't parsed at all.
   if (!line.includes('"tool_use"') && !line.includes('Permission for this action was denied')) return
   let r: any
@@ -93,6 +125,10 @@ function scanLine(s: FileScan, sessionId: string, line: string, fileTime: number
     else if (b?.type === 'tool_result') {
       const t = typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? b.content.map((x: any) => x?.text ?? '').join(' ') : ''
       if (b.is_error !== true || !DENIED_RE.test(t)) continue
+      // Claude Code (2.1.34x) also writes copies of earlier conversation into the file (`api-request-blob`), without a
+      // time. They took the file's own, so a refusal of 5 December was offered as new on the 13th: only dated lines count.
+      const at = Date.parse(r.timestamp)
+      if (!at) continue
       const use = s.uses.get(b.tool_use_id)
       const tool = use?.name ?? 'tool'
       s.found.push({
@@ -102,8 +138,10 @@ function scanLine(s: FileScan, sessionId: string, line: string, fileTime: number
         cwd: s.cwd,
         tool,
         action: describeAction(tool, use?.input),
+        full: fullAction(tool, use?.input),
+        claims: claimsOf(use?.input),
         reason: reasonOf(t),
-        at: Date.parse(r.timestamp) || fileTime,
+        at,
       })
     }
   }
@@ -120,7 +158,7 @@ function readNew(file: string): Raw[] {
   }
   let s = scans.get(file)
   if (!s || st.size < s.size) {
-    s = { size: 0, offset: 0, rest: '', uses: new Map(), found: [], cwd: null }
+    s = { size: 0, offset: 0, rest: '', uses: new Map(), found: [], cwd: null, title: null }
     // A long session's file can be huge: its last 64 MB is far more than a day of it.
     if (st.size > TAIL_BYTES) {
       s.offset = st.size - TAIL_BYTES
@@ -143,7 +181,7 @@ function readNew(file: string): Raw[] {
         for (const line of lines) {
           // After jumping into the middle of a file, the first line is a fragment.
           if (s.skipPartial) s.skipPartial = false
-          else scanLine(s, sessionId, line, st.mtimeMs)
+          else scanLine(s, sessionId, line)
         }
       }
     } finally {
@@ -233,18 +271,26 @@ function ruleFor(reason: string, rules: AutoRules): Denial['rule'] {
   return { kind: 'unknown', text: null }
 }
 
+/** The rule's own copy of the request: whole up to RULE_CHARS, beyond that how it starts and ends (every rule is read at every check). */
+const RULE_CHARS = 1200
+function exactly(full: string) {
+  const text = full.replace(/\s+/g, ' ').trim()
+  if (text.length <= RULE_CHARS) return `exactly \`${text}\``
+  return `exactly the command of ${text.length} characters that starts with \`${text.slice(0, 700)}\` and ends with \`${text.slice(-300)}\``
+}
+
 /** A narrow rule for this one action, in the same plain style as his existing allow rule. */
-export function draftRule(d: { session: string; tool: string; action: string; cwd: string | null }) {
+export function draftRule(d: { session: string; tool: string; action: string; full?: string; cwd: string | null }) {
   const where = d.cwd ? ` in ${d.cwd}` : ''
   const what =
     d.tool === 'Bash'
-      ? `running exactly \`${d.action}\``
+      ? `running ${exactly(d.full ?? d.action)}`
       : ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(d.tool)
         ? `editing the file ${d.action}`
         : d.tool === 'WebFetch'
           ? `fetching ${d.action}`
-          : `using ${d.tool} with ${d.action}`
-  return `The ${d.session} session${where} ${what}, when ${userName()} asked for it (allowed by ${userName()} from the Underboss app on ${new Date().toISOString().slice(0, 10)}).`
+          : `using ${d.tool} with ${exactly(d.full ?? d.action)}`
+  return `The ${d.session} session${where} ${what}, when ${userName()} asked for it (allowed by ${userName()} from the Underboss app on ${new Date().toLocaleDateString('en-CA')}).`
 }
 
 // ---------------------------------------------------------------------------- the list
@@ -254,6 +300,23 @@ function allowedIds(): Set<string> {
   } catch {
     return new Set()
   }
+}
+
+/** The name in the session's own file, for one that isn't running. */
+function titleOf(sessionId: string): string | null {
+  for (const [f, s] of scans) if (s.title && path.basename(f, '.jsonl') === sessionId) return s.title
+  return null
+}
+
+const plainRequest = (r: Pick<Raw, 'tool' | 'full' | 'reason' | 'claims'>): PlainRequest => ({ tool: r.tool, text: r.full, reason: r.reason, claims: r.claims })
+
+/** What a refused request would do, in plain words (from memory, or about 5 s with Claude); null when it can't be had. */
+export const explainDenial = (d: Pick<Denial, 'id' | 'tool' | 'full' | 'reason'>) => explain(plainRequest({ ...d, claims: claimsFor(d.id) }))
+const claimsFor = (id: string) => live.get(id)?.claims ?? [...scans.values()].flatMap((s) => s.found).find((r) => r.id === id)?.claims
+
+/** The Permissions page is open: explain what isn't yet, and tell the app when each one is ready. */
+export function explainMissing(list: Denial[]) {
+  for (const d of list) if (!d.plain) explainDenial(d).then((p) => p && hub.publish({ type: 'denial.plain', id: d.id }))
 }
 
 /** Denials from the last day, newest first. */
@@ -269,17 +332,19 @@ export async function listDenials(): Promise<Denial[]> {
     .filter((r) => r.at >= since)
     .sort((a, b) => b.at - a.at)
     .slice(0, 100)
-    .map(({ toolUseId, ...r }) => {
-      const session = names.get(r.sessionId) ?? (r.cwd ? path.basename(r.cwd) : 'A session')
-      return { ...r, session, rule: ruleFor(r.reason, rules), allowed: allowed.has(r.id), draft: draftRule({ ...r, session }) }
+    .map(({ toolUseId, claims, ...r }) => {
+      const session = names.get(r.sessionId) ?? titleOf(r.sessionId) ?? `a session in ${r.cwd ? path.basename(r.cwd) : 'an unknown folder'}`
+      const plain = plainNow(plainRequest({ ...r, claims }))
+      const line = wantsLine(plain ?? generic({ tool: r.tool, text: r.full }))
+      return { ...r, session, plain, line, old: Date.now() - r.at > OLD_MS, rule: ruleFor(r.reason, rules), allowed: allowed.has(r.id), draft: draftRule({ ...r, session }) }
     })
 }
 
 /** From the PermissionDenied hook: show it right away (the transcript scan finds it again later). */
-export function recordLiveDenial(input: Record<string, any>) {
+export function recordLiveDenial(input: Record<string, any>): string | null {
   const sessionId = String(input.session_id ?? '')
   const toolUseId = String(input.tool_use_id ?? '')
-  if (!sessionId || !toolUseId) return
+  if (!sessionId || !toolUseId) return null
   const tool = String(input.tool_name ?? 'tool')
   const raw: Raw = {
     id: idFor(sessionId, toolUseId),
@@ -288,12 +353,15 @@ export function recordLiveDenial(input: Record<string, any>) {
     cwd: input.cwd ? String(input.cwd) : null,
     tool,
     action: describeAction(tool, input.tool_input),
+    full: fullAction(tool, input.tool_input),
+    claims: claimsOf(input.tool_input),
     reason: reasonOf(String(input.reason ?? '')),
     at: Date.now(),
   }
   live.set(raw.id, raw)
   for (const [id, r] of live) if (r.at < Date.now() - WINDOW_MS) live.delete(id)
   hub.publish({ type: 'denial', id: raw.id })
+  return raw.id
 }
 
 // ---------------------------------------------------------------------------- his settings
@@ -364,13 +432,28 @@ export async function permissionRules(cwds: string[]) {
     const a = readSettings().autoMode?.allow
     autoAllow = Array.isArray(a) ? a.map(String) : []
   } catch {}
-  return { autoAllow, scopes: out }
+  return { autoAllow, autoAllowed: autoAllow.map(readRule), scopes: out }
 }
+
+/** A rule the app made (`draftRule`), as the Rules page shows it: which session, what in plain words, and when. */
+export type AllowedRule = { rule: string; session: string | null; plain: Plain | null; on: string | null }
+const APP_RULE = /^The (.+?) session(?: in \S.*?)? (?:running|editing|fetching|using) [\s\S]*\(allowed by .+? from the (?:Underboss|Voice) app on (\d{4}-\d{2}-\d{2})\)\.?$/
+const ruleRequest = (rule: string): PlainRequest => ({ tool: 'allow rule', text: rule })
+export function readRule(rule: string): AllowedRule {
+  const m = rule.match(APP_RULE)
+  return { rule, session: m?.[1] ?? null, on: m?.[2] ?? null, plain: m ? plainNow(ruleRequest(rule)) : null }
+}
+/** The Rules page is open: explain the app's older rules (his own are sentences already). */
+export function explainRules(rules: AllowedRule[]) {
+  for (const r of rules) if (r.session && !r.plain) explain(ruleRequest(r.rule)).then((p) => p && hub.publish({ type: 'denial.plain', id: 'rules' }))
+}
+/** A rule made from a request already explained: the same words. */
+export const rulePlain = (rule: string, plain: Plain) => alsoPlain(ruleRequest(rule.replace(/\s+/g, ' ').trim()), plain)
 
 /** "Allow from now on": add his confirmed sentence to autoMode.allow and remember the denial as allowed. */
 export function addAutoAllow(rule: string, denialId?: string) {
   rule = rule.replace(/\s+/g, ' ').trim()
-  if (rule.length < 20 || rule.length > 1000) throw new Error('The rule should be one clear sentence (20 to 1000 characters).')
+  if (rule.length < 20 || rule.length > 2500) throw new Error('The rule should be one clear sentence (20 to 2500 characters).')
   const s = readSettings()
   s.autoMode ??= {}
   const list: string[] = Array.isArray(s.autoMode.allow) ? s.autoMode.allow : []

@@ -931,6 +931,13 @@ button:disabled { opacity: 0.5; }
 .denial-what { display: flex; gap: 8px; align-items: baseline; margin-top: 6px; }
 .denial-what code { font: 12.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
 .denial-why { margin-top: 6px; font-size: 13px; }
+.plain-line { margin: 8px 0 0; font-size: 15px; line-height: 1.5; }
+.plain-risk { margin: 4px 0 0; padding-inline-start: 10px; border-inline-start: 2px solid #ff9f0a; font-size: 13px; line-height: 1.45; color: var(--muted); }
+.plain-details { margin-top: 8px; font-size: 13px; }
+.plain-details summary { cursor: pointer; color: var(--muted); }
+.denials li.denials-earlier { background: none; padding: 6px 0 0; display: flex; gap: 8px; align-items: baseline; font-size: 13px; }
+.rule-plain { flex: 1; min-width: 0; }
+.rule-plain p { margin: 2px 0 0; font-size: 14px; }
 .reason { font-weight: 600; color: var(--warn); }
 .reason.hard { color: var(--bad); }
 .reason.server { color: var(--muted); }

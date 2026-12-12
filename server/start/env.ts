@@ -63,6 +63,7 @@ export default await Env.create(new URL('../', import.meta.url), {
   // The quick reply in Fake real-time (services/quick_line.ts): 'off' turns it off; the model defaults to gemini-3.5-flash-lite.
   QUICK_LINE: Env.schema.enum.optional(['on', 'off'] as const),
   QUICK_LINE_MODEL: Env.schema.string.optional(),
+  PLAIN_WORDS_MODEL: Env.schema.string.optional(),
   // Fast quick replies (services/quick_fast.ts, 2026-12-09): 'off' = no drafts and no voice made here (the phone makes
   // it, as before); QUICK_DRAFT=off keeps the voice made at his pause and the kept copies, without drafting while he talks.
   QUICK_FAST: Env.schema.enum.optional(['on', 'off'] as const),

@@ -375,9 +375,12 @@ router.post('/local/permission/:id/cancel', async ({ params, request, response }
 router.post('/local/denied', async ({ request, response }) => {
   if (!isLocal(request)) return response.forbidden({ error: 'Local only' })
   const { recordLiveDenial } = await import('#services/denials')
+  const { tellDenied } = await import('#services/denied_notice')
   const input = request.input('input')
-  if (input && typeof input === 'object') recordLiveDenial(input)
-  return { ok: true }
+  const id = input && typeof input === 'object' ? recordLiveDenial(input) : null
+  // `notified`: the bridge sends the notification itself, in plain words (older ones left it to the hook).
+  if (id) void tellDenied(id)
+  return { ok: true, notified: Boolean(id) }
 })
 
 // A browser step on his phone (`node bin/phone-browser.mjs open digitalocean.com`): sessions use it

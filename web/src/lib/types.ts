@@ -44,7 +44,15 @@ export type HubEvent = { seq: number; at: number } & (
   | { type: 'permission.asked'; ask: Ask }
   | { type: 'permission.resolved'; id: string; decision: 'allow' | 'deny' | 'always' | null }
   | { type: 'denial'; id: string }
+  | { type: 'denial.plain'; id: string }
+  | { type: 'permission.plain'; id: string; plain: Plain; line: string }
 )
+
+/** What a request does, in plain words in his language. Mirrors server/app/services/plain_words.ts */
+export interface Plain {
+  does: string
+  risk: string
+}
 
 /** Something auto mode blocked in a session. Mirrors server/app/services/denials.ts */
 export interface Denial {
@@ -54,6 +62,10 @@ export interface Denial {
   cwd: string | null
   tool: string
   action: string
+  full?: string
+  plain?: Plain | null
+  line?: string
+  old?: boolean
   reason: string
   rule: { kind: 'soft' | 'hard' | 'server' | 'unknown'; text: string | null }
   at: number
@@ -63,6 +75,7 @@ export interface Denial {
 
 export interface PermissionRules {
   autoAllow: string[]
+  autoAllowed?: Array<{ rule: string; session: string | null; plain: Plain | null; on: string | null }>
   scopes: Array<{ scope: string; file: string; allow: string[]; deny: string[]; ask: string[] }>
   softDeny: Array<{ label: string; text: string }>
   hardDeny: Array<{ label: string; text: string }>
@@ -77,6 +90,8 @@ export interface Ask {
   kind: 'permission' | 'question'
   summary: string
   detail: string
+  line?: string
+  plain?: Plain | null
   questions?: Array<{ question: string; header?: string; options: Array<{ label: string; description?: string }>; multiSelect?: boolean }>
   canAlways: boolean
   at: number

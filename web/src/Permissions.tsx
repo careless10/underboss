@@ -1,12 +1,13 @@
 import { ShieldCheck, Trash2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import { api } from './lib/api'
 import { nameParts } from './lib/agents'
+import { pastText, plainLine } from './lib/requests'
 import type { Denial, PermissionRules } from './lib/types'
 
 /**
- * Permissions: what auto mode blocked in his sessions lately ("Recently denied"), with "Allow from
- * now on" (adds a plain-language rule he reads and confirms first), and his rules.
+ * Permissions: what auto mode blocked in his sessions lately ("Recently denied"), with "Allow from now on", and his
+ * rules. One plain line each; the command and the rule's exact words are behind Details (as in the phone app).
  */
 export function PermissionsButton({ version }: { version: number }) {
   const [open, setOpen] = useState(false)
@@ -44,7 +45,7 @@ function PermissionsSheet({ version, onClose }: { version: number; onClose: () =
             Rules
           </button>
         </div>
-        {tab === 'denied' ? <Denied version={version} /> : <Rules />}
+        {tab === 'denied' ? <Denied version={version} /> : <Rules version={version} />}
       </section>
     </div>
   )
@@ -81,63 +82,79 @@ function Denied({ version }: { version: number }) {
   if (!list.length) return <p className="muted">Nothing was blocked in the last day.</p>
   return (
     <>
-      <p className="muted">What auto mode blocked in your sessions in the last day. "Allow from now on" adds a rule to your auto-mode settings, then asks the session to try again.</p>
+      <p className="muted">What your sessions wanted to do in the last day and Claude stopped, to be safe. If you allow one, the session tries again.</p>
       {error && <p className="error-text">{error}</p>}
       <ul className="denials">
-        {list.map((d) => {
+        {[...list.filter((d) => !d.old), ...list.filter((d) => d.old)].map((d, i, all) => {
           const { project, color, role } = nameParts(d.session)
           const isEditing = editing?.id === d.id
+          const allowed = d.allowed || done === d.id
           return (
-            <li key={d.id} className={d.allowed ? 'allowed' : ''}>
-              <div className="denial-top">
-                {project && (
-                  <span className="mascot-badge" style={color ? { background: color } : undefined}>
-                    {project}
-                  </span>
-                )}
-                <b>{role}</b>
-                <span className="muted">{ago(d.at)}</span>
-              </div>
-              <div className="denial-what">
-                <span className="ask-tool">{d.tool}</span>
-                <code dir="auto">{d.action}</code>
-              </div>
-              <div className="denial-why">
-                <span className={`reason ${d.rule.kind}`}>{d.reason}</span>
-                {d.rule.kind === 'hard' && <span className="muted"> · can never be allowed</span>}
-                {d.rule.kind === 'server' && <span className="muted"> · Anthropic's check; a rule may not change it</span>}
-              </div>
-              {d.rule.text && (
-                <details>
-                  <summary>The rule it hit</summary>
-                  <p className="rule-text">{d.rule.text}</p>
-                </details>
+            <Fragment key={d.id}>
+              {d.old && !all[i - 1]?.old && (
+                <li className="denials-earlier">
+                  <b>Earlier</b>
+                  <span className="muted">The session may not need these any more.</span>
+                </li>
               )}
-              {d.allowed || done === d.id ? (
-                <p className="allowed-note">Allowed from now on. The session was asked to try again.</p>
-              ) : isEditing ? (
-                <div className="allow-form">
-                  <label className="muted" htmlFor={`rule-${d.id}`}>
-                    The rule that will be added (edit it to be as narrow as you want):
-                  </label>
-                  <textarea id={`rule-${d.id}`} rows={4} value={editing.rule} onChange={(e) => setEditing({ ...editing, rule: e.target.value })} dir="auto" />
+              <li className={allowed ? 'allowed' : ''}>
+                <div className="denial-top">
+                  {project && (
+                    <span className="mascot-badge" style={color ? { background: color } : undefined}>
+                      {project}
+                    </span>
+                  )}
+                  <b>{role}</b>
+                  <span className="muted">{pastText(d.at)}</span>
+                </div>
+                <p className="plain-line" dir="auto">
+                  {d.line ?? plainLine(d.tool)}
+                </p>
+                {d.plain?.risk && !allowed && (
+                  <p className="plain-risk" dir="auto">
+                    {d.plain.risk}
+                  </p>
+                )}
+                {allowed ? (
+                  <p className="allowed-note">Allowed from now on. The session was asked to try again.</p>
+                ) : isEditing ? (
                   <div className="ask-buttons">
                     <button onClick={() => setEditing(null)} disabled={busy}>
                       Cancel
                     </button>
                     <button className="ask-allow" onClick={confirm} disabled={busy || editing.rule.trim().length < 20}>
-                      Add rule and retry
+                      Allow and try again
                     </button>
                   </div>
-                </div>
-              ) : (
-                d.rule.kind !== 'hard' && (
-                  <button className="allow-later" onClick={() => setEditing({ id: d.id, rule: d.draft })}>
-                    Allow from now on…
-                  </button>
-                )
-              )}
-            </li>
+                ) : d.rule.kind === 'hard' ? (
+                  <p className="muted">Claude never allows this kind of thing.</p>
+                ) : (
+                  <>
+                    {d.rule.kind === 'server' && <p className="muted">Claude may still refuse it after you allow it.</p>}
+                    <button className="allow-later" onClick={() => setEditing({ id: d.id, rule: d.draft })}>
+                      Allow from now on…
+                    </button>
+                  </>
+                )}
+                <details className="plain-details">
+                  <summary>Details</summary>
+                  <p className="muted">
+                    {d.session} · {d.reason} · {d.tool}
+                  </p>
+                  <pre className="ask-detail" dir="ltr">
+                    {d.full ?? d.action}
+                  </pre>
+                  {isEditing && !allowed && (
+                    <div className="allow-form">
+                      <label className="muted" htmlFor={`rule-${d.id}`}>
+                        The exact rule Claude will follow (you can change it):
+                      </label>
+                      <textarea id={`rule-${d.id}`} rows={4} value={editing.rule} onChange={(e) => setEditing({ ...editing, rule: e.target.value })} dir="auto" />
+                    </div>
+                  )}
+                </details>
+              </li>
+            </Fragment>
           )
         })}
       </ul>
@@ -145,15 +162,15 @@ function Denied({ version }: { version: number }) {
   )
 }
 
-function Rules() {
+function Rules({ version }: { version: number }) {
   const [rules, setRules] = useState<PermissionRules | null>(null)
   const [error, setError] = useState('')
   const load = () => api.rules().then(setRules, (e) => setError((e as Error).message))
   useEffect(() => {
     load()
-  }, [])
-  const remove = async (rule: string) => {
-    if (!window.confirm(`Remove this auto-mode allow rule?\n\n${rule}`)) return
+  }, [version])
+  const remove = async (rule: string, what: string) => {
+    if (!window.confirm(`Stop allowing this?\n\n${what}`)) return
     await api.removeAutoRule(rule).catch((e) => setError((e as Error).message))
     load()
   }
@@ -161,42 +178,57 @@ function Rules() {
   return (
     <>
       {error && <p className="error-text">{error}</p>}
-      <h3>Auto mode: allowed</h3>
+      <h3>Allowed from now on</h3>
       {rules.autoAllow.length ? (
         <ul className="rule-list">
-          {rules.autoAllow.map((r) => (
-            <li key={r}>
-              <span dir="auto">{r}</span>
-              <button className="queue-del" onClick={() => remove(r)} aria-label="Remove rule" title="Remove">
+          {(rules.autoAllowed ?? rules.autoAllow.map((rule) => ({ rule, session: null, plain: null, on: null }))).map((r) => (
+            <li key={r.rule}>
+              {r.plain ? (
+                <div className="rule-plain">
+                  <small className="muted">{[r.session, r.on].filter(Boolean).join(' · ')}</small>
+                  <p dir="auto">{r.plain.does}</p>
+                  <details className="plain-details">
+                    <summary>Details</summary>
+                    <pre className="ask-detail" dir="ltr">
+                      {r.rule}
+                    </pre>
+                  </details>
+                </div>
+              ) : (
+                <span dir="auto">{r.rule}</span>
+              )}
+              <button className="queue-del" onClick={() => remove(r.rule, r.plain?.does ?? r.rule)} aria-label="Stop allowing this" title="Remove">
                 <Trash2 size={15} aria-hidden />
               </button>
             </li>
           ))}
         </ul>
       ) : (
-        <p className="muted">No allow rules of your own.</p>
-      )}
-
-      <h3>Permission rules</h3>
-      {rules.scopes.length ? (
-        rules.scopes.map((s) => (
-          <div key={s.file} className="scope">
-            <b>{s.scope}</b>
-            {(['allow', 'ask', 'deny'] as const).map((k) =>
-              s[k].length ? (
-                <p key={k}>
-                  <span className={`kind ${k}`}>{k}</span> {s[k].map((r) => <code key={r}>{r}</code>)}
-                </p>
-              ) : null
-            )}
-          </div>
-        ))
-      ) : (
-        <p className="muted">No permission rules.</p>
+        <p className="muted">Nothing yet. What you allow from the app appears here.</p>
       )}
 
       <details>
-        <summary>What auto mode blocks ({rules.softDeny.length} categories, plus {rules.hardDeny.length} never allowed)</summary>
+        <summary>Rules written in settings files</summary>
+        {rules.scopes.length ? (
+          rules.scopes.map((s) => (
+            <div key={s.file} className="scope">
+              <b>{s.scope}</b>
+              {(['allow', 'ask', 'deny'] as const).map((k) =>
+                s[k].length ? (
+                  <p key={k}>
+                    <span className={`kind ${k}`}>{k}</span> {s[k].map((r) => <code key={r}>{r}</code>)}
+                  </p>
+                ) : null
+              )}
+            </div>
+          ))
+        ) : (
+          <p className="muted">No permission rules.</p>
+        )}
+      </details>
+
+      <details>
+        <summary>What Claude stops by itself</summary>
         <ul className="rule-list plain">
           {rules.hardDeny.map((r) => (
             <li key={r.label}>
@@ -212,9 +244,4 @@ function Rules() {
       </details>
     </>
   )
-}
-
-function ago(at: number) {
-  const m = Math.round((Date.now() - at) / 60000)
-  return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`
 }

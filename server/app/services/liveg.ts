@@ -20,8 +20,8 @@ import { armCallback, considerCallback, notify, notifyPrefs } from '#services/pu
 import { addLine, listLines } from '#services/transcript'
 import { FIRST_HELLO, isOwner, languageName, languageOf, languages, liveLanguages, needsInterview, speakingRule } from '#services/profile'
 import { historyTurns, namesNoSession, passOnText, saidAllow, saidTalkDirectly, shouldPassOn, spokenAction, type HistoryTurn } from '#services/voice_guard'
-import { listDenials } from '#services/denials'
-import { allowDenial } from '#services/allow_flow'
+import { listDenials, type Denial } from '#services/denials'
+import { allowDenial, plainSoon } from '#services/allow_flow'
 import { isHidden, listHidden } from '#services/hidden'
 import { addReminder, cancelReminder, localNow, pendingReminders, reminderTime, remindersEnabled, spokenWhen } from '#services/reminders'
 import { browseViaHandsFree, inKuwait, mapsUrl, phoneActionsReachable, sendLink, sendMaps } from '#services/phone_actions'
@@ -38,6 +38,9 @@ import { browseViaHandsFree, inKuwait, mapsUrl, phoneActionsReachable, sendLink,
  * tool gets a self-contained request string, a late toolResponse is spoken when idle, and
  * sessionResumptionUpdate handles let a dropped connection continue the same conversation.
  */
+
+/** What a refused request would do, for the voice: its plain words (with what to know before allowing it), else the kind of action. */
+const doing = (d: Denial, p = d.plain) => (p ? `«${p.does}»${p.risk ? ` (to know before allowing it: ${p.risk})` : ''}` : spokenAction(d.tool, d.action))
 
 // Proactive audio (the model may stay silent on noise, other voices or echo) exists only on
 // v1alpha; LIVEG_PROACTIVE=0 goes back to v1beta without it.
@@ -387,12 +390,14 @@ class Conversation {
     if (e.type === 'denial' && this.relay?.ready) {
       // Auto mode just blocked something in one of his sessions: a one-line heads-up on the call.
       listDenials()
-        .then((list) => {
+        .then(async (list) => {
           const d = list.find((x) => x.id === e.id)
           if (!d || d.allowed || d.rule.kind === 'hard' || isHidden(d.session)) return
+          const plain = await plainSoon(d).catch(() => null) // in plain words: a command is no use read aloud
+          if (!this.relay?.ready) return
           this.#deliver({
             kind: 'update',
-            text: `Heads-up from the bridge: auto mode blocked the ${d.session.replace(/-/g, ' ')} session from trying to ${spokenAction(d.tool, d.action)}. Tell him in one short sentence; if he wants it allowed, he can say so.`,
+            text: `Heads-up from the bridge: auto mode blocked the ${d.session.replace(/-/g, ' ')} session from trying to ${doing(d, plain)}. Tell him in one short sentence; if he wants it allowed, he can say so.`,
             from: d.session,
           })
         })
@@ -1577,7 +1582,7 @@ export class Relay {
         if (!list.length) return reply('Nothing is waiting to be allowed: no recent blocked actions that can be allowed. Tell him in a few words.')
         const mins = (at: number) => Math.max(1, Math.round((Date.now() - at) / 60_000))
         return reply(
-          `Recently blocked, newest first: ${list.map((d, i) => `${i + 1}. the ${pretty(d.session)} session tried to ${spokenAction(d.tool, d.action)} (${d.reason}, ${mins(d.at)} min ago)`).join('; ')}. Tell him briefly and ask which one, if any, he wants allowed.`
+          `Recently blocked, newest first: ${list.map((d, i) => `${i + 1}. the ${pretty(d.session)} session tried to ${doing(d)} (${mins(d.at)} min ago)`).join('; ')}. Tell him briefly and ask which one, if any, he wants allowed.`
         )
       }
       // allow_blocked
@@ -1596,7 +1601,7 @@ export class Relay {
       if (!r.ok) return reply(`It couldn't be allowed: ${r.error} Tell him in one sentence.`)
       this.#blockedChoices = this.#blockedChoices.filter((x) => x !== d.id)
       const caveat = d.rule.kind === 'server' ? ' It was blocked by Anthropic\'s own check, which a rule may not change; mention that.' : ''
-      return reply(`Allowed from now on: the ${pretty(d.session)} session may ${spokenAction(d.tool, d.action)}, and it was asked to try again.${caveat} Tell him in a few words.`)
+      return reply(`Allowed from now on: the ${pretty(d.session)} session may ${doing(d)}, and it was asked to try again.${caveat} Tell him in a few words.`)
     } catch (error) {
       return reply(`That didn't work: ${String((error as Error)?.message ?? error).slice(0, 160)}. Tell him in one sentence.`)
     }

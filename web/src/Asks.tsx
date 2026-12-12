@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api } from './lib/api'
 import { nameParts } from './lib/agents'
+import { plainLine } from './lib/requests'
 import type { Ask } from './lib/types'
 
 /**
@@ -29,7 +30,6 @@ export function Asks({ asks, onAnswered }: { asks: Ask[]; onAnswered: (id: strin
 function AskCard({ ask, now, onAnswered }: { ask: Ask; now: number; onAnswered: () => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [open, setOpen] = useState(false)
   const [picked, setPicked] = useState<Record<string, string[]>>({})
   const { project, color, role } = nameParts(ask.session)
   const left = Math.max(0, Math.round((ask.expiresAt - now) / 1000))
@@ -73,11 +73,12 @@ function AskCard({ ask, now, onAnswered }: { ask: Ask; now: number; onAnswered: 
 
       {ask.kind === 'permission' ? (
         <>
-          <button className="ask-summary" onClick={() => setOpen(!open)} aria-expanded={open} title="Show details">
-            <span className="ask-tool">{ask.tool}</span>
-            <code dir="auto">{ask.summary}</code>
-          </button>
-          {open && ask.detail && ask.detail !== ask.summary && <pre className="ask-detail">{ask.detail}</pre>}
+          <p className="plain-line" dir="auto">{ask.line ?? (ask.tool === 'Computer use' ? ask.summary : plainLine(ask.tool))}</p>
+          {ask.plain?.risk && <p className="plain-risk" dir="auto">{ask.plain.risk}</p>}
+          <details className="plain-details">
+            <summary>Details</summary>
+            <pre className="ask-detail" dir="ltr">{ask.detail || ask.summary}</pre>
+          </details>
           <div className="ask-buttons">
             <button className="ask-deny" disabled={busy} onClick={() => send('deny')}>
               Deny
