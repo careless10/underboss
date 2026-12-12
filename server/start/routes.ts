@@ -292,7 +292,7 @@ router.post('/local/callback', async ({ request, response }) => {
 router.post('/local/reminders', async ({ request, response }) => {
   if (!isLocal(request)) return response.forbidden({ error: 'Local only' })
   const { reminderCommand, remindersEnabled } = await import('#services/reminders')
-  if (!remindersEnabled()) return response.conflict({ ok: false, error: 'Reminders are switched off on this bridge (LIVEG_REMINDERS).' })
+  if (!remindersEnabled()) return response.conflict({ ok: false, error: 'Reminders are switched off on this computer.' })
   const r = reminderCommand(request.only(['action', 'time', 'in_minutes', 'text', 'number']))
   return response.status(r.status).send(r.body)
 })

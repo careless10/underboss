@@ -1,4 +1,5 @@
 import env from '#start/env'
+import { isOwner, profile, speaks } from '#services/profile'
 
 /**
  * Whose bridge this is, for the instructions and messages the bridge writes about its person.
@@ -18,9 +19,10 @@ export const OWNER = 'Menawer'
 
 /** Their first name for prompts, or OWNER when the bridge has none (his own). */
 export function userName(): string {
-  const raw = env.get('VOICE_USER_NAME')
-  if (!raw || !raw.trim()) return OWNER
-  return cleanUserName(raw) || 'the user'
+  if (isOwner()) return OWNER
+  // What they asked to be called (services/profile.ts), up to three words ("Bu Khaled"), then the invite's first name.
+  const asked = (profile()?.name ?? '').split(/\s+/).slice(0, 3).map(cleanUserName).filter(Boolean).join(' ')
+  return asked || cleanUserName(env.get('VOICE_USER_NAME')) || 'the user'
 }
 
 /** The first word, letters only (any script), at most 30 characters, Latin capitalised; '' when nothing is left. */
@@ -37,11 +39,38 @@ const KEPT = /(`\[[^`\n]*`|"[^"\n]*"|“[^”\n]*”|«[^»\n]*»)/
 /** `text` with Menawer's name and pronouns swapped for this bridge's person (unchanged on his own bridge). */
 export function personalize(text: string, name = userName()): string {
   if (!text || name === OWNER) return text
-  return text
+  return withoutArabic(text)
     .replace(/\bMenawer\b/g, (_m, at: number, all: string) => (startsSentence(all, at) ? capital(name) : name))
     .split(KEPT)
     .map((part, i) => (i % 2 ? part : pronouns(part, name)))
     .join('')
+}
+
+const AR = /[\u0600-\u06FF]/
+const GAP = '\u0000'
+/**
+ * The prompts are full of Menawer's Kuwaiti examples ("take me to…", "ودني…"). For someone who doesn't speak Arabic they
+ * only pull the voice towards it (a friend who spoke English was answered in Arabic, 2026-12-12), so they're left out,
+ * each with the slash, comma or "or" that joined it to the English one beside it.
+ */
+export function withoutArabic(text: string, keep = speaks('ar')): string {
+  if (keep || !AR.test(text)) return text
+  return text
+    .split('\n')
+    .map((l) => {
+      if (!AR.test(l)) return l
+      return l
+        .replace(/"[^"\n]*"|“[^”\n]*”|«[^»\n]*»/g, (q) => (AR.test(q) ? GAP : q))
+        .replace(/[\u0600-\u06FF]+(?:[\s،؟]+[\u0600-\u06FF]+)*/g, GAP)
+        .replace(new RegExp(`${GAP}(?:\\s*(?:[،,/=→]|\\bor\\b)?\\s*${GAP})+`, 'g'), GAP)
+        .replace(new RegExp(`\\s*(?:/|,|،|=|→|\\bor\\b)\\s*${GAP}`, 'g'), '')
+        .replace(new RegExp(`${GAP}\\s*(?:/|,|،|=|→|\\bor\\b)\\s*`, 'g'), '')
+        .replace(new RegExp(`\\s*\\((?:e\\.g\\.\\s*)?${GAP}\\)`, 'g'), '')
+        .replace(new RegExp(`\\s*${GAP}`, 'g'), '')
+        .replace(/\(\s+/g, '(')
+        .replace(/\s+([,.;:)])/g, '$1')
+    })
+    .join('\n')
 }
 
 /** The same for every `description` in a tool declaration (the Live call's tools). */

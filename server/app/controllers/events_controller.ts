@@ -4,6 +4,7 @@ import type { HttpContext } from '@adonisjs/core/http'
 import coordinator from '#services/coordinator'
 import hub, { type HubEvent } from '#services/event_hub'
 import { chatHistory } from '#services/chat_history'
+import { phoneWords } from '#services/profile'
 import { CHAT_HISTORY_COOKIE } from '#middleware/auth_middleware'
 
 /**
@@ -49,6 +50,8 @@ export default class EventsController {
         reset: Boolean(lastId) && !sameEpoch,
         coordinator: coordinator.status,
         history: history.length,
+        // What the phone says by itself (its hello, "say that again") in this person's language; not on his own bridge.
+        ...(phoneWords() ? { says: phoneWords() } : {}),
       })}\n\n`
     )
     // The history's id is this stream's starting place, so a client that saves every event's id keeps its place.

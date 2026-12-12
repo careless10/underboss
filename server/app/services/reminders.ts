@@ -26,8 +26,8 @@ export type Reminder = {
   deliveredBy?: 'phone' | 'call' | 'ring' | 'notification'
 }
 
-/** Reminders are off until Menawer says "ship it" (LIVEG_REMINDERS=1): no voice tools, and the app hides the section. */
-export const remindersEnabled = () => env.get('LIVEG_REMINDERS') === '1'
+/** On for everyone (2026-12-12: only Menawer's bridge had LIVEG_REMINDERS=1, so every friend's refused them). LIVEG_REMINDERS=0 turns them off. */
+export const remindersEnabled = () => env.get('LIVEG_REMINDERS') !== '0'
 
 const MAX_AHEAD_MS = 60 * 86_400_000 // two months
 const KEEP_OLD_MS = 2 * 86_400_000

@@ -5,6 +5,7 @@ import env from '#start/env'
 import hub, { type HubEvent } from '#services/event_hub'
 import { listAliases } from '#services/aliases'
 import { spokenWordsRule } from '#services/spoken_words'
+import { isOwner, languageName, languageNames, languageOf, speaks } from '#services/profile'
 import { projectRoot } from '#services/paths'
 import { personalize, userName } from '#services/user_name'
 import { geminiUpstream, noteBalanceHeader, openaiUpstream, requestHeaders } from '#services/relay'
@@ -28,7 +29,8 @@ export type QuickLine = {
   /** The session in focus it was given (for the log). */
   focus?: string | null
   quick: string
-  lang: 'ar' | 'en' | ''
+  /** 'ar' | 'en' on his own bridge; a two-letter code on other people's; '' = unknown. */
+  lang: string
   ms: number
 }
 
@@ -37,16 +39,8 @@ const MODEL = () => env.get('QUICK_LINE_MODEL') || 'gemini-3.5-flash-lite'
 // 120 of his real turns (2026-12-02): none failed, median 2.2 s, slowest 3.1 s.
 const LIMIT_MS = 5000
 
-const INSTRUCTION = (hints: string, context: Context, sessions: string[], fromText = false, lang: 'ar' | 'en' | '' = '') =>
-  personalize(
-  'Menawer is talking by voice from his Underboss phone app. His words go to voice-coordinator (Claude), which relays them to ' +
-  'his Claude Code sessions (the session list below) and does the real work. You give the fast first reply. ' +
-  (fromText
-    ? 'His words, as transcribed, are in the message. Fill in four things and return JSON.\n'
-    : 'Fill in five things and return JSON.\n' +
-      TRANSCRIPT_RULE) +
-  RULES(fromText ? 'his words' : 'your transcript', fromText, lang)
-  ) + // his own words and the replies below are never rewritten
+const INSTRUCTION = (hints: string, context: Context, sessions: string[], fromText = false, lang: string = '') =>
+  (isOwner() ? ownerTask(fromText, lang) : theirTask(fromText, lang)) +
   (context.lines.length
     ? personalize('The conversation just before this (oldest first), only to understand him; never repeat it:\n') +
       `${context.lines.map((l) => `- ${l}`).join('\n')}\n`
@@ -54,6 +48,38 @@ const INSTRUCTION = (hints: string, context: Context, sessions: string[], fromTe
   `Session list: ${sessions.length ? sessions.join('; ') : 'none'}\n` +
   `Session in focus: ${context.focus ?? 'none'}\n\n` +
   (fromText ? '' : `Spelling hints (use a hint only when that word is actually spoken): ${hints}`)
+
+const ownerTask = (fromText: boolean, lang: string) =>
+  'Menawer is talking by voice from his Underboss phone app. His words go to voice-coordinator (Claude), which relays them to ' +
+  'his Claude Code sessions (the session list below) and does the real work. You give the fast first reply. ' +
+  (fromText
+    ? 'His words, as transcribed, are in the message. Fill in four things and return JSON.\n'
+    : 'Fill in five things and return JSON.\n' +
+      TRANSCRIPT_RULE) +
+  RULES(fromText ? 'his words' : 'your transcript', fromText, lang === 'ar' || lang === 'en' ? lang : '')
+
+/**
+ * The same job for anyone else (2026-12-12): no Kuwaiti and none of Menawer's sessions, the line in the language they
+ * spoke (`lang`, one of theirs, when the letters could tell). Patterns are in English; the model says them its own way.
+ */
+const theirTask = (fromText: boolean, lang: string) => {
+  const spoken = languageNames()
+  const inWhat = lang ? languageName(lang) : '"lang"'
+  const arabic = lang.startsWith('ar') || (!lang && speaks('ar'))
+  return (
+    `${userName()} is talking by voice from their Underboss phone app. Their words go to a coordinator (Claude), which relays them to their Claude Code sessions (the session list below) and does the real work. You give the fast first reply. ` +
+    (fromText ? 'Their words, as transcribed, are in the message. Return JSON.\n' : 'Return JSON.\n"transcript": their words exactly as spoken, word for word, in the language and script of each word; never translated.\n') +
+    '"heard": the exact words where they say a session\'s name this time, copied letter for letter, or "" if they say none.\n' +
+    '"named": the session "heard" refers to, written exactly as in the session list, or "". A person\'s name is not a session.\n' +
+    `"lang": the two-letter code of the language most of their words this time are in${spoken && !lang ? ` (they speak ${spoken})` : ''}, or "none" when there are no real words.\n` +
+    `"quick": said out loud the moment they stop: a short acknowledgement that they were understood and what happens next; the coordinator answers later. Write it in ${inWhat}, the natural everyday way a native speaker talks${arabic ? ' (Arabic as it is spoken there, in Arabic letters, never Standard Arabic)' : ''}. Decide what they are doing:\n` +
+    (lang.startsWith('en') ? '' : '(The lines below are in English only to show what to say: say the same in that language.)\n') +
+    '- They want a session or a person told, asked or messaged, or a session to do something: say only who it goes to, then stop; never the task, never their words back. "Okay, I\'ll tell <the session>", "Okay, I\'ll ask <the person>". The session is "named" when set; only when they name nobody at all ("tell him") the session in focus; a name you can\'t match, or several: "Okay, passing it on".\n' +
+    '- They ask about something: "Okay, one sec, checking <the thing>". They want something done (open, remind, change): "Okay, one sec". Name no session.\n' +
+    '- Answering a question, agreeing, thanks, a greeting, talking to someone in the room, or half a sentence: return "".\n' +
+    'Rules: names only from what they said this time. Unclear or garbled words: never repeat them, just "Okay, one sec". A statement, never a question; 3 to 10 everyday words; no emoji; never answer them, promise a result or make up facts.\n\n'
+  )
+}
 
 const TRANSCRIPT_RULE =
   '"transcript": his words exactly as spoken, word for word. He speaks only Kuwaiti Arabic and English, often mixed in one ' +
@@ -206,6 +232,13 @@ export function recentContext(picked: string | null = null): Context {
   return { lines, focus: picked || focus }
 }
 
+/** Other people's: any language, decided before the line is written (written after it, a French request got an English line). */
+const langFirst = <T extends { properties: Record<string, unknown> }>(s: T, lang: unknown) => {
+  const { lang: _enum, quick, ...rest } = s.properties
+  return { ...s, properties: { ...rest, lang, quick }, ...('required' in s ? { required: [...Object.keys(rest), 'lang', 'quick'] } : {}) }
+}
+const schema = () => (isOwner() ? SCHEMA : { ...langFirst(SCHEMA, { type: 'STRING' }), propertyOrdering: ['transcript', 'heard', 'named', 'lang', 'quick'] })
+const textSchema = () => (isOwner() ? TEXT_SCHEMA : langFirst(TEXT_SCHEMA, { type: 'string' }))
 const SCHEMA = {
   type: 'OBJECT',
   properties: { transcript: { type: 'STRING' }, heard: { type: 'STRING' }, named: { type: 'STRING' }, quick: { type: 'STRING' }, lang: { type: 'STRING', enum: ['ar', 'en', 'none'] } },
@@ -274,7 +307,7 @@ export async function quickLine(wav: Buffer, sessionNames: string[] = [], contex
           maxOutputTokens: 512,
           thinkingConfig: { thinkingLevel: 'minimal' },
           responseMimeType: 'application/json',
-          responseSchema: SCHEMA,
+          responseSchema: schema(),
         },
       }),
       signal: AbortSignal.timeout(LIMIT_MS),
@@ -309,7 +342,7 @@ const TEXT_SCHEMA = {
  */
 export async function quickLineFromText(text: string, sessionNames: string[] = [], context: Context = { lines: [], focus: null }): Promise<QuickLine | null> {
   const t0 = Date.now()
-  const lang = langOf(text)
+  const lang = isOwner() ? langOf(text) : (languageOf(text) ?? '')
   try {
     const up = openaiUpstream(openaiKey)
     const model = TEXT_MODEL()
@@ -322,7 +355,7 @@ export async function quickLineFromText(text: string, sessionNames: string[] = [
           { role: 'system', content: INSTRUCTION('', context, sessionList(sessionNames), true, lang) },
           { role: 'user', content: text },
         ],
-        response_format: { type: 'json_schema', json_schema: { name: 'quick_line', strict: true, schema: TEXT_SCHEMA } },
+        response_format: { type: 'json_schema', json_schema: { name: 'quick_line', strict: true, schema: textSchema() } },
         max_completion_tokens: 300,
         ...(/^gpt-5/.test(model) ? { reasoning_effort: 'none' } : { temperature: 0 }),
       }),
@@ -346,8 +379,16 @@ export async function quickLineFromText(text: string, sessionNames: string[] = [
 
 /** The named session, line and language from a model's JSON, with the line checked (same for Gemini and OpenAI). */
 function pick(out: any, sessionNames: string[]) {
-  const lang: QuickLine['lang'] = out.lang === 'ar' || out.lang === 'en' ? out.lang : ''
   let quick = cleanLine(String(out.quick ?? ''))
+  if (!isOwner()) {
+    const lang = String(out.lang ?? '').slice(0, 2).toLowerCase()
+    // In another language than they spoke, by its letters: not said.
+    const spoken = languageOf(String(out.transcript ?? ''))
+    const written = quick ? languageOf(quick) : null
+    if (spoken && written && spoken.slice(0, 2) !== written.slice(0, 2)) quick = ''
+    return { named: namedSession(out, sessionNames), heard: String(out.heard ?? '').trim(), quick, lang: lang === 'no' ? '' : lang }
+  }
+  const lang: QuickLine['lang'] = out.lang === 'ar' || out.lang === 'en' ? out.lang : ''
   // A line in the other language than he spoke (seen 2026-12-03: "Okay, one sec" after Arabic): not said.
   if ((lang === 'ar' && !/[\u0600-\u06FF]/.test(quick)) || (lang === 'en' && /[\u0600-\u06FF]/.test(quick))) quick = ''
   return { named: namedSession(out, sessionNames), heard: String(out.heard ?? '').trim(), quick, lang }

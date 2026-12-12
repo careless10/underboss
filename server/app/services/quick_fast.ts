@@ -4,7 +4,7 @@ import path from 'node:path'
 import logger from '@adonisjs/core/services/logger'
 import env from '#start/env'
 import { projectRoot } from '#services/paths'
-import { DIALECTS, dialectOf, geminiTtsEnabled, isArabic, speakable } from '#services/gemini_tts'
+import { geminiTtsEnabled, speakable, styleOf } from '#services/gemini_tts'
 import { LIVEG_VOICES } from '#services/liveg'
 import { getStream, readStream, registerStream, startStream } from '#services/tts_stream'
 
@@ -160,7 +160,7 @@ function voiceOf(v: Voicing) {
 export const prepareLine: Preparer = (text, voicing) => {
   if (!fastQuickEnabled() || !geminiTtsEnabled() || !text.trim()) return null
   const voice = voiceOf(voicing)
-  const style = isArabic(text) ? DIALECTS[dialectOf(voicing.dialect)] : undefined
+  const style = styleOf(text, voicing.dialect)
   const key = crypto
     .createHash('sha1')
     .update(`q1|${voice}|${style ?? ''}|${speakable(text)}`)

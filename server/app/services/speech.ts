@@ -5,6 +5,7 @@ import path from 'node:path'
 import env from '#start/env'
 import { noteBalanceHeader, openaiUpstream, requestHeaders } from '#services/relay'
 import { applyReplacements, loadVocabulary } from '#services/vocabulary'
+import { isOwner, listeningLanguages, speakerNote, speaks, voiceStyle } from '#services/profile'
 import { secret } from '#services/secrets'
 
 /**
@@ -104,7 +105,10 @@ export async function transcribe(
   form.append('file', new Blob([audio], { type: mime || 'audio/mp4' }), filename)
   form.append('model', cfg.sttModel)
   form.append('response_format', 'json')
+  // Someone who speaks one language is only ever heard in it (services/profile.ts); his own bridge lets the model decide.
+  const only = isOwner() ? undefined : listeningLanguages()
   if (cfg.sttLanguage) form.append('language', cfg.sttLanguage)
+  else if (only?.length === 1) form.append('language', only[0])
 
   const before = context.trim() ? ` Just before: ${context.trim().slice(-200)}` : ''
   const prompt = transcriptionPrompt(vocabulary).slice(0, 1500 - before.length) + before
@@ -138,8 +142,9 @@ export async function transcribe(
 /** Any transcript, OpenAI's or Gemini's: empty when it's nothing, a known invention or the hints read back; his word fixes applied. */
 export function cleanTranscript(raw: string, prompt: string): { text: string; empty: boolean } {
   const empty = raw.length < 2 || HALLUCINATIONS.some((re) => re.test(raw)) || echoesPrompt(raw, prompt)
-  // Persian ی/ک for Arabic ي/ك (Gemini, 2026-12-03: «خلی»): he speaks only Kuwaiti Arabic and English.
-  const arabic = raw.replace(/ی/g, 'ي').replace(/ک/g, 'ك')
+  // Persian ی/ک for Arabic ي/ك (Gemini, 2026-12-03: «خلی»): he speaks only Kuwaiti Arabic and English. Not for someone
+  // whose own language writes them (Persian, Urdu).
+  const arabic = isOwner() || speaks('ar') ? raw.replace(/ی/g, 'ي').replace(/ک/g, 'ك') : raw
   return { text: applyReplacements(arabic, loadVocabulary().replacements), empty }
 }
 
@@ -153,8 +158,8 @@ export function transcriptionPrompt(sessionNames: string[] = []) {
     terms.length ? `Names and terms: ${terms.join(', ')}.` : '',
     sessionNames.length ? `Session names: ${sessionNames.join(', ')}.` : '',
     env.get('OPENAI_STT_PROMPT') ||
-      'Voice commands for managing Claude Code sessions. The speaker mixes Kuwaiti Arabic and English ' +
-        'and uses technical terms: session, agent, deploy, branch, pull request, merge, backend, frontend, API, tests.',
+      `Voice commands for managing Claude Code sessions. ${speakerNote()} ` +
+        'session, agent, deploy, branch, pull request, merge, backend, frontend, API, tests.',
   ]
     .filter(Boolean)
     .join(' ')
@@ -198,7 +203,7 @@ export async function synthesize(
   const voice = opts.voice && (VOICES as readonly string[]).includes(opts.voice) ? opts.voice : cfg.ttsVoice
   const speed = Math.min(2, Math.max(0.5, opts.speed ?? cfg.ttsSpeed))
   const input = text.slice(0, 4000)
-  const key = createHash('sha256').update(`${cfg.ttsModel}|${voice}|${speed}|${input}`).digest('hex')
+  const key = createHash('sha256').update(`${cfg.ttsModel}|${voice}|${speed}|${isOwner() ? '' : voiceStyle(input)}|${input}`).digest('hex')
 
   const hit = ttsCache.get(key)
   if (hit) return { cached: hit }
@@ -211,7 +216,11 @@ export async function synthesize(
   }
   if (speed !== 1) body.speed = speed
   if (!cfg.ttsModel.startsWith('tts-1')) {
-    body.instructions = env.get('OPENAI_TTS_INSTRUCTIONS') || DEFAULT_TTS_INSTRUCTIONS
+    body.instructions =
+      env.get('OPENAI_TTS_INSTRUCTIONS') ||
+      (isOwner()
+        ? DEFAULT_TTS_INSTRUCTIONS
+        : `Speak naturally and briskly, like a colleague giving a quick status update, in a calm, friendly tone. ${voiceStyle(input)}`)
   }
 
   const up = openaiUpstream(openaiKey)

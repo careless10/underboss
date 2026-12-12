@@ -30,6 +30,8 @@ export type HubEventBody =
    * cancelled, a calendar event added, changed or removed, a Codex hand-off. `when`: the time it is for, as given.
    */
   | { type: 'turn.tag'; id: string; kind: 'reminder' | 'calendar' | 'codex'; action?: string; title?: string; when?: string }
+  // What the phone says by itself, when the person's languages change (services/profile.ts)
+  | { type: 'says'; says: { key: string; hello: string[]; again: string; languages: string } | null }
   | {
       type: 'delivery'
       id: string

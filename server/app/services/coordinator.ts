@@ -1,5 +1,6 @@
 import { spokenWordsRule } from '#services/spoken_words'
 import { OWNER, personalize, userName } from '#services/user_name'
+import { aboutThem, isOwner, phoneWords, profileStamp, writingRule } from '#services/profile'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
@@ -131,6 +132,9 @@ class Coordinator {
   #startedAt = 0
   #restartDelay = 1000
   #sessionId: string | null = null
+  #knows = '' // which answers to the first-time questions its instructions hold (services/profile.ts)
+  #told = '' // ...and which ones the connected phones were told
+  #profileTimer: NodeJS.Timeout | undefined
   #stderrTail = ''
 
   #turns = new Map<string, TurnRecord>()
@@ -275,6 +279,8 @@ class Coordinator {
     const reminder = tool('reminder.mjs')
     // Directions and links on his phone outside a Live call (Fake real-time; /local/phone, 2026-12-01).
     const phone = tool('phone.mjs')
+    // Other people's copies only: their name, languages and background, or the first-time questions (services/profile.ts).
+    const about = tool('profile.mjs')
     // Blocks SendMessage to, and reviving, sessions he hid in the Voice app (a hook, not an
     // instruction: the coordinator can't talk its way past it). Quoted for a folder with a space in it.
     const guard = tool('hidden-guard.mjs')
@@ -291,7 +297,9 @@ class Coordinator {
       .replaceAll('__COMPACT__', compact)
       .replaceAll('__CALLBACK__', callback)
       .replaceAll('__REMINDER__', reminder)
-      .replaceAll('__PHONE__', phone) + (spokenWordsRule() ? `\n\n${personalize(spokenWordsRule())}\n` : '')
+      .replaceAll('__PHONE__', phone)
+      .replaceAll('__ABOUT__', aboutThem(about))
+      .replaceAll('__LANGUAGE__', writingRule()) + (spokenWordsRule() ? `\n\n${personalize(spokenWordsRule())}\n` : '')
 
     // Only these may run; with --permission-mode dontAsk everything else is denied
     // without a prompt. The coordinator cannot approve anything for other sessions.
@@ -308,6 +316,7 @@ class Coordinator {
       `Bash(node ${callback}:*)`,
       `Bash(node ${reminder}:*)`,
       `Bash(node ${phone}:*)`,
+      ...(isOwner() ? [] : [`Bash(node ${about}:*)`]),
       `Bash(python3 ${home}/.claude/${revive}:*)`,
       `Bash(python3 ~/.claude/${revive}:*)`,
       `Bash(python3 -I ${home}/.claude/${revive}:*)`,
@@ -395,6 +404,7 @@ class Coordinator {
     })
     this.#proc = proc
     this.#startedAt = Date.now()
+    this.#knows = this.#told = profileStamp()
     this.#stderrTail = ''
 
     fs.mkdirSync(path.join(this.#root, 'storage'), { recursive: true })
@@ -551,6 +561,7 @@ class Coordinator {
         this.#saveState()
         this.#publishContext()
         this.#maybeCompact()
+        this.#maybeReload()
         return
     }
   }
@@ -588,6 +599,25 @@ class Coordinator {
     if (!this.#calls.delete(key)) return
     this.#lastActivity = Date.now()
     this.#maybeCompact()
+  }
+
+  /**
+   * Their name or languages changed: it knows from the conversation, but its instructions still hold the old ones (or the
+   * first-time questions), so it starts again with the new ones once it has been quiet for a while. It resumes its session.
+   */
+  #maybeReload() {
+    clearTimeout(this.#profileTimer)
+    const stamp = profileStamp()
+    if (this.#told !== stamp) {
+      this.#told = stamp
+      hub.publish({ type: 'says', says: phoneWords() }, { replay: false })
+    }
+    if (this.#knows === stamp) return
+    const quietMs = (env.get('COORDINATOR_COMPACT_QUIET_MINUTES') ?? 5) * 60_000
+    this.#profileTimer = setTimeout(() => {
+      if (this.#busy || this.#calls.size || !this.#proc || this.#compactId || Date.now() - this.#lastActivity < quietMs) return this.#maybeReload()
+      this.#recycle('profile changed')
+    }, Math.max(5000, this.#lastActivity + quietMs - Date.now())).unref()
   }
 
   /**
@@ -752,7 +782,7 @@ class Coordinator {
     }
     // Out of usage: say it plainly, with the reset in Kuwait time, so the voice doesn't guess.
     // Session notices keep arriving while it lasts; one announcement per 10 minutes is enough.
-    const limit = usageLimitMessage(raw)
+    const limit = usageLimitMessage(raw, isOwner() ? undefined : Intl.DateTimeFormat().resolvedOptions().timeZone)
     if (limit) {
       const repeat = origin === 'peer' && Date.now() - this.#limitSaidAt < 10 * 60_000
       if (!repeat) this.#limitSaidAt = Date.now()

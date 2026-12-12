@@ -3,6 +3,7 @@ import WebSocket from 'ws'
 import env from '#start/env'
 import { openaiUpstream } from '#services/relay'
 import { cleanTranscript, openaiKey, transcriptionPrompt } from '#services/speech'
+import { listeningLanguages } from '#services/profile'
 import { sessionVocabulary } from '#services/sessions'
 import { loadVocabulary } from '#services/vocabulary'
 import { directSession } from '#services/liveg'
@@ -146,7 +147,8 @@ function transcription(vocab: string[]) {
     )
     .filter(Boolean)
     .slice(0, 100)
-  return { model, languages: ['ar', 'en'], keywords, prompt: transcriptionPrompt(vocab) }
+  const languages = listeningLanguages() // services/profile.ts: Arabic and English for him, theirs for anyone else
+  return { model, ...(languages ? { languages } : {}), keywords, prompt: transcriptionPrompt(vocab) }
 }
 
 /** 16 kHz PCM16 → 24 kHz by linear interpolation (what the eval used); continues across chunks. */

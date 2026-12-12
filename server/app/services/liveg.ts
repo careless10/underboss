@@ -18,6 +18,7 @@ import { isPending } from '#services/secrets'
 import { geminiUpstream, noteBalance, RELAY_CLOSE } from '#services/relay'
 import { armCallback, considerCallback, notify, notifyPrefs } from '#services/push'
 import { addLine, listLines } from '#services/transcript'
+import { FIRST_HELLO, isOwner, languageName, languageOf, languages, liveLanguages, needsInterview, speakingRule } from '#services/profile'
 import { historyTurns, namesNoSession, passOnText, saidAllow, saidTalkDirectly, shouldPassOn, spokenAction, type HistoryTurn } from '#services/voice_guard'
 import { listDenials } from '#services/denials'
 import { allowDenial } from '#services/allow_flow'
@@ -41,7 +42,6 @@ import { browseViaHandsFree, inKuwait, mapsUrl, phoneActionsReachable, sendLink,
 // Proactive audio (the model may stay silent on noise, other voices or echo) exists only on
 // v1alpha; LIVEG_PROACTIVE=0 goes back to v1beta without it.
 const PROACTIVE = env.get('LIVEG_PROACTIVE') !== '0'
-const LANGS = (env.get('LIVEG_LANGS') ?? 'ar-KW,en-US').split(',').map((l) => l.trim()).filter(Boolean)
 // More v1alpha-only settings our model accepts (each can be switched off with its env "0"):
 // transcription biased to his project and session names, "smart" (cleaned-up) transcription,
 // and turns made only of the parts where he actually speaks, not the noise in between.
@@ -76,8 +76,18 @@ export const LIVEG_VOICES = [
 
 function instructions() {
   const base = fs.readFileSync(path.join(projectRoot(), 'coordinator', 'LIVE_G_VOICE.md'), 'utf8')
-  return personalize(`${base}\nOther words he uses: `) + `${loadVocabulary().terms.join(', ')}.\n${personalize(spokenWordsRule())}`
+  return personalize(`${base}\nOther words he uses: `).replaceAll('__LANGUAGE__', speakingRule()) + `${loadVocabulary().terms.join(', ')}.\n${personalize(spokenWordsRule())}`
 }
+
+/** What the call says first on other people's bridges, in their language; the very first call asks the first question. */
+const helloLine = (spoken: string | null) =>
+  needsInterview()
+    ? `The call just connected, and it is your first talk with them. Say: "${FIRST_HELLO}" Then listen. Pass every answer to ask_claude in their words; its replies ask the next questions.`
+    : `The call just connected. Greet them now with one short, warm hello in ${languageName(spoken ?? languages()[0] ?? 'en-US')}, nothing more, then listen.`
+const backLine = (spoken: string | null) =>
+  `The line dropped and the call has just reconnected. Do not greet them again: say only that you are back, in two or three words in ${languageName(spoken ?? languages()[0] ?? 'en-US')}, then carry on where you left off and listen.`
+/** The coordinator gets the request in English: the tag says what they really spoke. */
+const speakingTag = (spoken: string | null) => (spoken && !spoken.startsWith('en') ? ` [speaking ${languageName(spoken)}]` : '')
 
 /**
  * A browser step from a session on this Mac (a request he made by voice): runs in the Voice app's
@@ -347,6 +357,10 @@ class Conversation {
     const en = (this.#heard.match(/[A-Za-z]/g) ?? []).length
     return ar > en
   }
+  /** On other people's bridges: which of their languages they've been speaking, when the letters can tell (profile.ts). */
+  get language(): string | null {
+    return isOwner() || !this.#heard.trim() ? null : languageOf(this.#heard)
+  }
   heard(text: string) {
     this.#heard = (this.#heard + ' ' + text).slice(-240)
   }
@@ -440,7 +454,7 @@ class Conversation {
     this.calls.set(id, { callId, name, request, attempts, gen })
     try {
       const direct = this.direct ? ` [direct: ${this.direct}]` : ''
-      coordinator.submit(id, `[live voice]${this.arabic ? ' [he is speaking Arabic]' : ''}${direct} ${request}`, 'live')
+      coordinator.submit(id, `[live voice]${isOwner() ? (this.arabic ? ' [he is speaking Arabic]' : '') : speakingTag(this.language)}${direct} ${request}`, 'live')
     } catch (error) {
       this.calls.delete(id)
       const epoch = this.epoch
@@ -720,7 +734,8 @@ export class Relay {
       // with the recent call transcript as its history, so the voice keeps the thread.
       this.#seed = conversation.handle ? [] : historyTurns(listLines(), Date.now())
       const phrases = VOCAB ? await vocabularyPhrases() : []
-      this.#log('info', 'gemini setup', { phrases: phrases.length, langs: LANGS.join(','), smart: SMART, speechOnlyTurns: SPEECH_ONLY_TURNS })
+      const langs = liveLanguages()
+      this.#log('info', 'gemini setup', { phrases: phrases.length, langs: langs.join(','), smart: SMART, speechOnlyTurns: SPEECH_ONLY_TURNS })
       // Open but never set up: drop it, and the close handler reconnects.
       setTimeout(() => {
         if (this.#gemini === ws && !this.ready && !this.#closed) {
@@ -742,9 +757,13 @@ export class Relay {
                   text:
                     instructions() +
                     personalize(
-                      (conversation.arabic
-                        ? '\n\nHe was speaking Gulf Arabic last time: open and continue in Gulf Arabic until he switches to English.'
-                        : '') +
+                      (isOwner()
+                        ? conversation.arabic
+                          ? '\n\nHe was speaking Gulf Arabic last time: open and continue in Gulf Arabic until he switches to English.'
+                          : ''
+                        : conversation.language
+                          ? `\n\nHe was speaking ${languageName(conversation.language)} last time: open and continue in it until he switches.`
+                          : '') +
                         (this.#seed.length ? RESTORED_NOTE : '') +
                         BLOCKED_NOTE +
                         (remindersEnabled() ? reminderNote() : '') +
@@ -871,7 +890,7 @@ export class Relay {
             // Transcribe him only as these languages (his Arabic was coming out as Spanish or
             // Portuguese text). Not in Google's docs, but the setup accepts it; LIVEG_LANGS="" turns it off.
             inputAudioTranscription: {
-              ...(LANGS.length ? { languageCodes: LANGS } : {}),
+              ...(langs.length ? { languageCodes: langs } : {}),
               ...(phrases.length ? { customVocabulary: phrases } : {}),
               ...(SMART ? { mode: 'SMART' } : {}),
             },
@@ -1013,14 +1032,18 @@ export class Relay {
           if (!left.length)
             this.#enqueue({
               kind: 'update',
-              text: conversation.arabic
+              text: !isOwner()
+                ? backLine(conversation.language)
+                : conversation.arabic
                 ? 'The line dropped and the call has just reconnected. Do not greet him again: say only that you are back in one or two Kuwaiti words (e.g. "رجعت"), then carry on where you left off and listen.'
                 : 'The line dropped and the call has just reconnected. Do not greet him again: say only that you are back in two or three words (e.g. "I\'m back."), then carry on where you left off and listen.',
             })
         } else if (!hadRecap && !left.length && !conversation.direct)
           this.#enqueue({
             kind: 'update',
-            text: conversation.arabic
+            text: !isOwner()
+              ? helloLine(conversation.language)
+              : conversation.arabic
               ? 'The call just connected. Greet him now with one short, warm hello in Kuwaiti Arabic (e.g. "هلا، آمر؟"), nothing more, then listen.'
               : 'The call just connected. Greet him now with one short hello in English (e.g. "Hi, I\'m here."), nothing more, then listen.',
           })
@@ -1378,10 +1401,10 @@ export class Relay {
       return reply('Back to normal: his requests go to the coordinator, which picks the session again. Tell him in a few words.')
     }
     // His words can trail the tool call by a moment: give the transcript up to 0.75 s.
-    let asked = saidTalkDirectly(this.#wordsLately())
+    let asked = saidTalkDirectly(this.#wordsLately(), !isOwner())
     for (let i = 0; !asked && i < 3; i++) {
       await new Promise((r) => setTimeout(r, 250))
-      asked = saidTalkDirectly(this.#wordsLately())
+      asked = saidTalkDirectly(this.#wordsLately(), !isOwner())
     }
     this.#recentWords = [] // one "خلني اكلم مباشرة" switches once
     if (!asked) {

@@ -4,7 +4,7 @@ import logger from '@adonisjs/core/services/logger'
 import coordinator from '#services/coordinator'
 import env from '#start/env'
 import { synthesize, speechConfig, SpeechError } from '#services/speech'
-import { dialectOf, DIALECTS, geminiSpeech, geminiStyledSpeech, geminiTtsEnabled, isArabic, sayNamesRight, speakable } from '#services/gemini_tts'
+import { geminiSpeech, geminiStyledSpeech, geminiTtsEnabled, sayNamesRight, speakable, styleOf } from '#services/gemini_tts'
 import { getStream, readStream, startStream } from '#services/tts_stream'
 import { LIVEG_VOICES } from '#services/liveg'
 import { listSessions, switchMode, SWITCHABLE_MODES, type SwitchableMode } from '#services/sessions'
@@ -32,7 +32,7 @@ export default class SpeechController {
     if (!geminiTtsEnabled()) return response.status(503).send({ error: 'Streamed speech needs Gemini (TAP_TTS)' })
     const voice = request.input('voice') ? String(request.input('voice')) : undefined
     const name = voice && (LIVEG_VOICES as readonly string[]).includes(voice) ? voice : env.get('LIVEG_VOICE') || 'Charon'
-    const style = isArabic(text) ? DIALECTS[dialectOf(request.input('dialect'))] : undefined
+    const style = styleOf(text, request.input('dialect'))
     try {
       const { id } = await startStream(text, name, style)
       response.header('Cache-Control', 'no-store')
@@ -81,12 +81,13 @@ export default class SpeechController {
     let fellBack: string | undefined
     if (request.input('format') === 'wav' && geminiTtsEnabled()) {
       const name = voice && (LIVEG_VOICES as readonly string[]).includes(voice) ? voice : env.get('LIVEG_VOICE') || 'Charon'
-      let engine = isArabic(text) ? 'gemini-styled' : 'gemini'
+      const style = styleOf(text, request.input('dialect'))
+      let engine = style ? 'gemini-styled' : 'gemini'
       try {
         // Arabic answers get his dialect as the unspoken style (Kuwaiti unless the app says otherwise);
         // if that path fails, plain Gemini speech, then OpenAI below.
-        const wav = isArabic(text)
-          ? await geminiStyledSpeech(speakable(text), name, DIALECTS[dialectOf(request.input('dialect'))]).catch((error) => {
+        const wav = style
+          ? await geminiStyledSpeech(speakable(text), name, style).catch((error) => {
               logger.warn({ err: (error as Error).message }, 'gemini styled tts failed, trying plain')
               engine = 'gemini (styled failed)'
               return geminiSpeech(text, name)

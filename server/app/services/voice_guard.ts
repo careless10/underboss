@@ -53,8 +53,11 @@ const arabicPlain = (s: string) =>
 
 const TALK_DIRECTLY = /(^| )خلي?ني اكلم\S*( \S+){0,4} مباشر/
 
-export function saidTalkDirectly(words: string): boolean {
-  return TALK_DIRECTLY.test(arabicPlain(words))
+/** In English only on other people's bridges (`english`): "talk directly to the design session", "let me talk to it directly". */
+const TALK_DIRECTLY_EN = /\b(talk|speak) directly (to|with)\b|\b(talk|speak) (to|with)( \S+){1,5} directly\b/i
+
+export function saidTalkDirectly(words: string, english = false): boolean {
+  return TALK_DIRECTLY.test(arabicPlain(words)) || (english && TALK_DIRECTLY_EN.test(words))
 }
 
 /** talk_to named no session ("خلني اكلم مباشرة" alone): it means the one he was just dealing with. */
@@ -72,7 +75,7 @@ const LIMIT_RE =
  * limit) until 7:30 PM Kuwait time. …". Null when the text isn't a usage-limit message. A reset
  * time without a UTC label is kept as written.
  */
-export function usageLimitMessage(raw: string): string | null {
+export function usageLimitMessage(raw: string, zone = 'Asia/Kuwait'): string | null {
   if (!/hit your [\w\s-]*limit/i.test(raw)) return null
   const which = raw.match(/hit your ([\w\s-]*?)\s*limit/i)?.[1]?.trim()
   const label = which ? ` (the ${which} limit)` : ''
@@ -84,13 +87,14 @@ export function usageLimitMessage(raw: string): string | null {
   }
   let hour = Number(m[2]) % 12
   if (m[4].toLowerCase() === 'pm') hour += 12
-  const at = new Date(Date.UTC(2000, 0, 1, hour, Number(m[3] ?? 0)))
-  const kuwait = at.toLocaleTimeString('en-US', {
-    timeZone: 'Asia/Kuwait',
+  const now = new Date() // today, so a zone with summer time gets the right hour
+  const at = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), hour, Number(m[3] ?? 0)))
+  const local = at.toLocaleTimeString('en-US', {
+    timeZone: zone,
     hour: 'numeric',
     minute: '2-digit',
   })
-  return `Claude is out of usage${label} until ${kuwait} Kuwait time.${after}`
+  return `Claude is out of usage${label} until ${local}${zone === 'Asia/Kuwait' ? ' Kuwait time' : ''}.${after}`
 }
 
 /**

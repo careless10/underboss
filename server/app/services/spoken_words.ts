@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { projectRoot } from '#services/paths'
+import { isOwner } from '#services/profile'
 
 /**
  * His Kuwaiti words, said his way (Menawer, 2026-12-03: «وصّلته» with a strong ص, «طرّشته» with a strong ر, never
@@ -32,6 +33,7 @@ let cached: { mtimeMs: number; words: SpokenWord[] } | null = null
 
 /** The list, re-read when the file changes. */
 export function spokenWords(): SpokenWord[] {
+  if (!isOwner()) return [] // his Kuwaiti words, not a friend's
   try {
     const { mtimeMs } = fs.statSync(file())
     if (cached?.mtimeMs !== mtimeMs) cached = { mtimeMs, words: parseSpokenWords(fs.readFileSync(file(), 'utf8')) }

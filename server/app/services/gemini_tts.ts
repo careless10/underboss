@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import env from '#start/env'
+import { isOwner, voiceStyle } from '#services/profile'
 import { geminiUpstream, noteBalanceHeader, requestHeaders } from '#services/relay'
 import { applySpokenWords, spokenWords } from '#services/spoken_words'
 import { SpeechError } from '#services/speech'
@@ -36,6 +37,7 @@ const SAY_AS: [RegExp, string][] = [
   [/(?<![\p{L}\p{N}])dhai(?![\p{L}\p{N}])/giu, 'ضي'],
 ]
 export function sayNamesRight(text: string) {
+  if (!isOwner()) return text // his names, his words
   // then his own words said his way (coordinator/SPOKEN_WORDS.md: «وصّلته», «طرّشته» …)
   return applySpokenWords(SAY_AS.reduce((t, [re, say]) => t.replace(re, say), text), spokenWords())
 }
@@ -118,6 +120,13 @@ export function dialectOf(asked: unknown): Dialect {
 }
 /** Only Arabic needs a dialect; English text is spoken as it is. */
 export const isArabic = (text: string) => /[\u0600-\u06FF]/.test(text)
+/**
+ * The unspoken style an answer is read with: his own bridge, his dialect for Arabic and nothing for English. On anyone
+ * else's the accent comes from their languages (services/profile.ts), English too: with no style at all a friend's English
+ * answers came out Russian-accented (2026-12-12).
+ */
+export const styleOf = (text: string, dialect: unknown): string | undefined =>
+  isOwner() ? (isArabic(text) ? DIALECTS[dialectOf(dialect)] : undefined) : voiceStyle(text)
 
 /**
  * Speech with a delivery that isn't read aloud (2026-11-19, for the phone's waiting and ready words):
