@@ -160,6 +160,10 @@ router
         // The Calendar tab: his Google calendars' events, `from` a date (default today) for `days` (services/calendar.ts).
         router.get('calendar', async ({ request }) => {
           const { calendarRange, listEvents } = await import('#services/calendar')
+          const { isOwner } = await import('#services/profile')
+          // Other people's calendars are in their Claude account (services/connectors.ts), which only Claude can open: the tab
+          // shows their reminders, and they ask for the rest.
+          if (!isOwner()) return { events: [], accounts: [], failed: [], ask: true }
           const { from, days } = calendarRange({ from: request.input('from'), days: request.input('days') })
           return listEvents(from, days)
         })
@@ -367,6 +371,13 @@ router.get('/local/status', async ({ request, response }) => {
   const { quiet } = await import('#services/auto_update')
   const c = coordinator.status
   return { coordinator: { status: c.status, busy: c.busy }, paired: pairedInfo(), origin: env.get('PUBLIC_ORIGIN') ?? '', quiet: quiet() }
+})
+
+// Other people's copies: which email and calendar connectors their Claude account has (`node tools/connectors.mjs`).
+router.post('/local/connectors', async ({ request, response }) => {
+  if (!isLocal(request)) return response.forbidden({ error: 'Local only' })
+  const { default: coordinator } = await import('#services/coordinator')
+  return (await coordinator.connectors()) ?? response.status(503).send({ error: "Claude didn't say which accounts are connected. Try again in a minute." })
 })
 
 // Directions or a web page on his phone (`node tools/phone.mjs maps <place>` | `link <url> [title]`,

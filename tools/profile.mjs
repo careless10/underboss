@@ -52,7 +52,10 @@ else if (cmd === 'skip') {
       out({ ok: false, error: `Unexpected "${rest[i]}". ${USAGE}` })
       process.exit(1)
     }
-    given[m[1]] = m[2] ?? rest[++i] ?? ''
+    // "--languages en-US ar-KW" and an unquoted "--name Abu Khalid" are fine too: everything up to the next option.
+    const words = m[2] === undefined ? [] : [m[2]]
+    while (rest[i + 1] !== undefined && !/^--(name|languages|background)\b/.test(rest[i + 1])) words.push(rest[++i])
+    given[m[1]] = words.join(m[1] === 'languages' ? ',' : ' ')
   }
   const next = { ...(now ?? {}) }
   delete next.skipped

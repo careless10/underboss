@@ -1,6 +1,7 @@
 import { spokenWordsRule } from '#services/spoken_words'
 import { OWNER, personalize, userName } from '#services/user_name'
 import { aboutThem, isOwner, phoneWords, profileStamp, writingRule } from '#services/profile'
+import { CONNECTORS, connectorSettings, connectorTools, connectorsOn, fresh, freshStatus, mailAndCalendar, readStatus } from '#services/connectors'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
@@ -149,7 +150,9 @@ class Coordinator {
   // retrying on it for minutes; a fresh process gets a fresh connection in seconds.
   #lastOutputAt = Date.now()
   #limitSaidAt = 0 // when "out of usage" was last announced
-  #recycling: { reason: string; peer: boolean } | null = null
+  #recycling: { reason: string; peer: boolean; note?: string } | null = null
+  #restartNote = '' // restart after this reply, and say this to it then (a connector was just added)
+  #statusAsks = new Map<string, (servers: any[]) => void>()
   #stallTimer = setInterval(() => this.#checkStall(), 5000).unref()
   #lastActivity = Date.now() // last turn or call end; compaction waits for quiet
 
@@ -284,7 +287,12 @@ class Coordinator {
     // Blocks SendMessage to, and reviving, sessions he hid in the Voice app (a hook, not an
     // instruction: the coordinator can't talk its way past it). Quoted for a folder with a space in it.
     const guard = tool('hidden-guard.mjs')
-    const hooks = { hooks: { PreToolUse: [{ matcher: 'SendMessage|Bash', hooks: [{ type: 'command', command: `node "${guard}"` }] }] } }
+    const preToolUse = [{ matcher: 'SendMessage|Bash', hooks: [{ type: 'command', command: `node "${guard}"` }] }]
+    // Other people's copies: email and calendar through their own Claude connectors (services/connectors.ts), each call
+    // checked by tools/connector-guard.mjs.
+    const connectors = connectorsOn()
+    if (connectors) preToolUse.push({ matcher: 'mcp__claude_ai_.*', hooks: [{ type: 'command', command: `node "${tool('connector-guard.mjs')}"` }] })
+    const settings = { hooks: { PreToolUse: preToolUse }, ...(connectors ? connectorSettings() : {}) }
     const revive = 'skills/message-session/revive.py'
     const codex = 'skills/agent-bridge/bin'
     // Written for Menawer; a friend's bridge gets their name instead (services/user_name.ts), before his notes,
@@ -299,6 +307,7 @@ class Coordinator {
       .replaceAll('__REMINDER__', reminder)
       .replaceAll('__PHONE__', phone)
       .replaceAll('__ABOUT__', aboutThem(about))
+      .replaceAll('__CONNECTORS__', mailAndCalendar(tool('connectors.mjs')))
       .replaceAll('__LANGUAGE__', writingRule()) + (spokenWordsRule() ? `\n\n${personalize(spokenWordsRule())}\n` : '')
 
     // Only these may run; with --permission-mode dontAsk everything else is denied
@@ -330,7 +339,7 @@ class Coordinator {
     // has (its own sign-ins, no key here), limited to the calendar tools, plus `date` for "tomorrow
     // at 3". All five accounts are readable; new events go to `work` (VOICE_COORDINATOR.md).
     // COORDINATOR_CALENDAR=0 in server/.env turns it off.
-    const calendar = env.get('COORDINATOR_CALENDAR') !== '0'
+    const calendar = isOwner() && env.get('COORDINATOR_CALENDAR') !== '0'
     const mcpConfig = {
       mcpServers: {
         'google-workspace': { type: 'stdio', command: path.join(path.dirname(process.execPath), 'npx'), args: ['-y', 'google-workspace-mcp', 'serve'] },
@@ -344,6 +353,8 @@ class Coordinator {
           (t) => `mcp__google-workspace__${t}`
         )
       )
+
+    if (connectors) allowed.push('Bash(date)', 'Bash(date:*)', `Bash(node ${tool('connectors.mjs')}:*)`, ...connectorTools())
 
     const args = [
       '-p',
@@ -361,8 +372,9 @@ class Coordinator {
       // 140-250%) and set off a compaction at every quiet moment. Measured with Haiku from coordinator/:
       // 112k tokens with 'user,project', 13k with 'user'. Its own rules come from VOICE_COORDINATOR.md.
       '--setting-sources', 'user',
-      '--settings', JSON.stringify(hooks),
-      '--strict-mcp-config',
+      '--settings', JSON.stringify(settings),
+      // Strict would keep the account's connectors out too; there `allowedMcpServers` lets in only the three.
+      ...(connectors ? [] : ['--strict-mcp-config']),
       ...(calendar ? ['--mcp-config', JSON.stringify(mcpConfig)] : []),
       '--tools', 'ListAgents,SendMessage,ToolSearch,Skill,Bash',
       '--allowedTools', ...allowed,
@@ -468,14 +480,14 @@ class Coordinator {
       return
     }
     if (this.#recycling) {
-      const { peer } = this.#recycling
+      const { peer, note } = this.#recycling
       this.#recycling = null
       this.#setStatus('restarting', 'fresh connection')
       setTimeout(() => {
         if (this.#stopping) return
         this.#spawn()
         // A session's message was mid-way: make sure it still gets handled.
-        if (peer) {
+        if (peer || note) {
           setTimeout(
             () =>
               this.#write({
@@ -484,6 +496,7 @@ class Coordinator {
                 message: {
                   role: 'user',
                   content:
+                    note ??
                     '[bridge note] Your connection to the API dropped and you were restarted. If the last message from a session above has no reply from you yet, handle it now; otherwise reply with only the header line.',
                 },
               }),
@@ -504,8 +517,36 @@ class Coordinator {
     setTimeout(() => !this.#stopping && this.#spawn(), this.#restartDelay)
   }
 
+  /**
+   * Which of the person's email and calendar connectors work now (tools/connectors.mjs). One the running process
+   * doesn't have yet, because it was added after it started: it restarts once this reply is out, then carries on.
+   */
+  async connectors() {
+    if (!connectorsOn()) return null
+    const now = await freshStatus(env.get('CLAUDE_BIN') || 'claude', env.get('COORDINATOR_CWD') || path.join(this.#root, 'coordinator'))
+    if (!now) return null
+    const running = await new Promise<any[]>((resolve) => {
+      const id = randomUUID()
+      setTimeout(() => this.#statusAsks.delete(id) && resolve([]), 3000)
+      this.#statusAsks.set(id, resolve)
+      this.#write({ type: 'control_request', request_id: id, request: { subtype: 'mcp_status' } })
+    })
+    const added = fresh(now, readStatus(running, true)).map((k) => CONNECTORS[k].label)
+    logger.info({ ...now, added }, 'connectors: checked')
+    if (added.length)
+      this.#restartNote = `[bridge note] You were restarted and can now use: ${added.join(', ')}. If the person asked for something that needs it, do it now and reply to them; otherwise reply with only the header line.`
+    return { ...now, ...(added.length ? { restarting: added } : {}) }
+  }
+
   #onMessage(msg: any) {
     switch (msg.type) {
+      case 'control_response': {
+        const asked = this.#statusAsks.get(msg.response?.request_id)
+        this.#statusAsks.delete(msg.response?.request_id)
+        asked?.(msg.response?.response?.mcpServers ?? [])
+        return
+      }
+
       case 'system':
         if (msg.subtype === 'init' && msg.session_id) {
           if (msg.session_id !== this.#sessionId) {
@@ -562,6 +603,7 @@ class Coordinator {
         this.#publishContext()
         this.#maybeCompact()
         this.#maybeReload()
+        if (this.#restartNote) setTimeout(() => this.#restartNote && !this.#busy && this.#recycle('connectors', this.#restartNote), 300)
         return
     }
   }
@@ -577,9 +619,10 @@ class Coordinator {
   }
 
   /** Restart the process for a fresh API connection. Live retries the failed request itself. */
-  #recycle(reason: string) {
+  #recycle(reason: string, note?: string) {
     if (this.#recycling || !this.#proc) return
-    this.#recycling = { reason, peer: this.#active.some((a) => a.origin === 'peer') }
+    this.#restartNote = ''
+    this.#recycling = { reason, peer: this.#active.some((a) => a.origin === 'peer'), note }
     logger.warn({ reason, silentMs: Date.now() - this.#lastOutputAt }, 'coordinator: restarting for a fresh connection')
     this.#proc.kill('SIGTERM')
   }
@@ -681,6 +724,10 @@ class Coordinator {
     const input = block.input ?? {}
     this.#toolUses.set(block.id, { turnId, name: block.name, to: input.to })
     if (String(block.name).startsWith('mcp__google-workspace__')) return this.#onToolUseCalendar(turnId, block.name, input)
+    if (String(block.name).startsWith('mcp__claude_ai_')) {
+      this.#onToolUseCalendar(turnId, block.name, input)
+      return hub.publish({ type: 'activity', id: turnId, label: /calendar|event|meeting|suggest_time/i.test(block.name) ? 'Checking your calendar' : 'Looking at your email' })
+    }
     switch (block.name) {
       case 'ListAgents':
         return hub.publish({ type: 'activity', id: turnId, label: 'Checking sessions' })
@@ -706,10 +753,10 @@ class Coordinator {
   }
 
   #onToolUseCalendar(turnId: string, name: string, input: any) {
-    const action = { createCalendarEvent: 'added', updateCalendarEvent: 'changed', deleteCalendarEvent: 'removed' }[name.replace('mcp__google-workspace__', '')]
+    const action = { createCalendarEvent: 'added', updateCalendarEvent: 'changed', deleteCalendarEvent: 'removed', create_event: 'added', update_event: 'changed', delete_event: 'removed' }[name.replace(/^mcp__(google-workspace|claude_ai_Google_Calendar)__/, '')]
     if (!action) return
     const title = typeof input.summary === 'string' ? input.summary.slice(0, 80) : undefined
-    const when = String(input.startDateTime ?? input.startDate ?? '') || undefined
+    const when = String(input.startDateTime ?? input.startDate ?? input.startTime ?? '') || undefined
     hub.publish({ type: 'turn.tag', id: turnId, kind: 'calendar', action, title, when })
   }
 
