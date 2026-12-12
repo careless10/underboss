@@ -12,6 +12,8 @@ import app from '@adonisjs/core/services/app'
 import env from '#start/env'
 import coordinator from '#services/coordinator'
 import { startResolvingSecrets } from '#services/secrets'
+import { listSessions } from '#services/sessions'
+import whatsapp from '#services/whatsapp'
 import '#services/push' // notifies the installed app about session updates
 import '#services/chat_history' // keeps Chat's last messages on disk for new devices and restarts
 
@@ -21,7 +23,16 @@ if (env.get('COORDINATOR_AUTOSTART') !== false) {
   coordinator.start()
 }
 
+// The WhatsApp add-on, when this person turned it on (services/whatsapp.ts; never on Menawer's own bridge).
+whatsapp.wire({
+  spokeAfter: (at) => coordinator.spokeAfter(at),
+  refresh: (note) => coordinator.refresh(note),
+  sessions: () => listSessions(10_000, true),
+})
+if (env.get('COORDINATOR_AUTOSTART') !== false) setTimeout(() => void whatsapp.start().catch(() => {}), 4000).unref()
+
 app.terminating(async () => {
+  whatsapp.stop()
   await coordinator.stop()
 })
 
@@ -36,6 +47,9 @@ setTimeout(() => {
 setTimeout(() => {
   import('#services/computer_access').then((m) => m.watchComputerAccess()).catch(() => {})
 }, 5000).unref()
+
+// Other people's copies: do they have email or calendar servers of their own (services/connectors.ts)? Once a day.
+setTimeout(() => void coordinator.lookForOwn().catch(() => {}), 60_000).unref()
 
 // A plugin install keeps itself up to date (services/auto_update.ts); does nothing on a bridge set up by hand.
 setTimeout(() => {

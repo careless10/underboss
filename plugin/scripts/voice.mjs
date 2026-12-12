@@ -865,6 +865,17 @@ async function status() {
 
 async function uninstall() {
   const c = readConfig() ?? DEFAULT_LABELS
+  // The WhatsApp add-on, when they turned it on: their phone forgets this computer and the chats kept here go.
+  if (!flag('--keep-files') && fs.existsSync(path.join(BRIDGE, 'storage', 'whatsapp', 'config.json'))) {
+    try {
+      const token = fs.readFileSync(path.join(BRIDGE, 'storage', 'local-token'), 'utf8').trim()
+      const r = await fetch(`${localUrl()}/local/whatsapp`, { method: 'POST', headers: { 'x-local-token': token, 'content-type': 'application/json' }, body: '{"op":"remove"}', signal: AbortSignal.timeout(30_000) })
+      if (!r.ok) throw new Error(String(r.status))
+      ok('disconnected WhatsApp')
+    } catch {
+      console.log("Couldn't disconnect WhatsApp. On the phone: WhatsApp, Settings, Linked devices, tap this computer, Log out.")
+    }
+  }
   const svc = WIN ? await winService().catch(() => null) : null
   for (const label of [c.label, c.tunnelLabel]) {
     if (WIN) svc?.remove(label)

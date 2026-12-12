@@ -1,7 +1,9 @@
 import { spokenWordsRule } from '#services/spoken_words'
 import { OWNER, personalize, userName } from '#services/user_name'
+import { featureNotes } from '#services/features'
+import whatsapp, { draftChoices, whatsappNotes } from '#services/whatsapp'
 import { aboutThem, isOwner, phoneWords, profileStamp, writingRule } from '#services/profile'
-import { CONNECTORS, connectorSettings, connectorTools, connectorsOn, fresh, freshStatus, mailAndCalendar, readStatus } from '#services/connectors'
+import { CONNECTORS, claudeAccount, connectorSettings, connectorTools, connectorsOn, elsewhere, fresh, freshStatus, keepOwn, lookedAt, mailAndCalendar, namedServers, readStatus } from '#services/connectors'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
@@ -69,6 +71,9 @@ export type ReplyLink = { url: string; title: string }
 // buttons under the reply and its pictures; a tap comes back as his own words. At most six, never spoken.
 const CHOICES_RE = /^[ \t]*\[\[\s*choices\s*:\s*(.+?)\s*\]\][ \t]*$/gim
 const MAX_CHOICES = 6
+// `[[draft: 3fa9c1]]`: a WhatsApp message waiting for the person's yes (services/whatsapp.ts). The bridge puts the exact
+// recipient and words there, so what they agree to is what is sent.
+const DRAFT_RE = /^[ \t]*\[\[\s*draft\s*:\s*([0-9a-f]{4,12})\s*\]\][ \t]*$/gim
 const STATES: TurnState[] = ['answer', 'question', 'sent', 'ack', 'done', 'blocked', 'error']
 const MAX_TURNS = 300
 
@@ -94,7 +99,10 @@ export function parseReply(raw: string): {
   media: string[]
   links: ReplyLink[]
   choices: string[]
+  drafts: string[]
 } {
+  const drafts: string[] = []
+  raw = raw.replace(DRAFT_RE, (_, id: string) => (drafts.push(id.toLowerCase()), ''))
   const media: string[] = []
   const links: ReplyLink[] = []
   const choices: string[] = []
@@ -137,7 +145,7 @@ export function parseReply(raw: string): {
     .replace(/\n{2,}/g, '\n')
     .trim()
   // A single option is no choice.
-  return { state, target, text, media, links, choices: choices.length >= 2 ? choices : [] }
+  return { state, target, text, media, links, choices: choices.length >= 2 ? choices : [], drafts }
 }
 
 class Coordinator {
@@ -254,6 +262,8 @@ class Coordinator {
       throw new Error('The coordinator is not running')
     }
 
+    // The yes or no to a WhatsApp message is ours to act on, also when the app addresses it to that session.
+    if (whatsapp.waiting) text = text.replace(`[target: ${whatsapp.config?.session}]`, '[about the WhatsApp message]').replace(`[direct: ${whatsapp.config?.session}]`, '[about the WhatsApp message, or else for that session]')
     const turn: TurnRecord = { id, text, source, status: 'queued', createdAt: Date.now() }
     this.#lastActivity = Date.now()
     clearTimeout(this.#compactTimer)
@@ -264,6 +274,17 @@ class Coordinator {
     hub.publish({ type: 'turn.queued', id, text: shown, source, ...(note ? { note } : {}) })
     this.#write({ type: 'user', uuid: id, message: { role: 'user', content: text } })
     return { turn, duplicate: false }
+  }
+
+  /** Is it answering something the person said after `at`? Their yes counts only then (services/whatsapp.ts). */
+  spokeAfter(at: number) {
+    return this.#active.some((a) => a.origin === 'user' && (this.#turns.get(a.id)?.createdAt ?? 0) > at)
+  }
+
+  /** Its instructions changed (an add-on was turned on or off): start again with the new ones after this reply, and say this to it. */
+  refresh(note: string) {
+    this.#restartNote = note
+    if (this.#proc && !this.#busy) this.#recycle('instructions changed', note)
   }
 
   /** Ask Claude to stop the turn it is running (same control message the Agent SDK sends). */
@@ -302,10 +323,10 @@ class Coordinator {
     // instruction: the coordinator can't talk its way past it). Quoted for a folder with a space in it.
     const guard = tool('hidden-guard.mjs')
     const preToolUse = [{ matcher: 'SendMessage|Bash', hooks: [{ type: 'command', command: `node "${guard}"` }] }]
-    // Other people's copies: email and calendar through their own Claude connectors (services/connectors.ts), each call
+    // Other people's copies: email and calendar through their own connectors and servers (services/connectors.ts), each call
     // checked by tools/connector-guard.mjs.
     const connectors = connectorsOn()
-    if (connectors) preToolUse.push({ matcher: 'mcp__claude_ai_.*', hooks: [{ type: 'command', command: `node "${tool('connector-guard.mjs')}"` }] })
+    if (connectors) preToolUse.push({ matcher: 'mcp__.*', hooks: [{ type: 'command', command: `node "${tool('connector-guard.mjs')}"` }] })
     const settings = { hooks: { PreToolUse: preToolUse }, ...(connectors ? connectorSettings() : {}) }
     const revive = 'skills/message-session/revive.py'
     const codex = 'skills/agent-bridge/bin'
@@ -323,7 +344,10 @@ class Coordinator {
       .replaceAll('__REVIVE__', tool('revive.mjs'))
       .replaceAll('__ABOUT__', aboutThem(about))
       .replaceAll('__CONNECTORS__', mailAndCalendar(tool('connectors.mjs')))
-      .replaceAll('__LANGUAGE__', writingRule()) + (spokenWordsRule() ? `\n\n${personalize(spokenWordsRule())}\n` : '')
+      .replaceAll('__LANGUAGE__', writingRule()) +
+      (spokenWordsRule() ? `\n\n${personalize(spokenWordsRule())}\n` : '') +
+      `\n\n${featureNotes()}\n` +
+      (whatsapp.available ? `\n${whatsappNotes(tool('whatsapp.mjs'))}\n` : '')
 
     // Only these may run; with --permission-mode dontAsk everything else is denied
     // without a prompt. The coordinator cannot approve anything for other sessions.
@@ -369,6 +393,7 @@ class Coordinator {
         )
       )
 
+    if (whatsapp.available) allowed.push(`Bash(node ${tool('whatsapp.mjs')}:*)`)
     if (connectors) allowed.push('Bash(date)', 'Bash(date:*)', `Bash(node ${tool('connectors.mjs')}:*)`, ...connectorTools())
 
     const args = [
@@ -388,7 +413,7 @@ class Coordinator {
       // 112k tokens with 'user,project', 13k with 'user'. Its own rules come from VOICE_COORDINATOR.md.
       '--setting-sources', 'user',
       '--settings', JSON.stringify(settings),
-      // Strict would keep the account's connectors out too; there `allowedMcpServers` lets in only the three.
+      // Strict would keep the account's connectors out too; there `allowedMcpServers` lets in only those for email and calendar.
       ...(connectors ? [] : ['--strict-mcp-config']),
       ...(calendar ? ['--mcp-config', JSON.stringify(mcpConfig)] : []),
       '--tools', 'ListAgents,SendMessage,ToolSearch,Skill,Bash',
@@ -504,7 +529,8 @@ class Coordinator {
         // A session's message was mid-way: make sure it still gets handled.
         if (peer || note) {
           setTimeout(
-            () =>
+            async () => {
+              if (note) await this.#serversReady()
               this.#write({
                 type: 'user',
                 uuid: randomUUID(),
@@ -514,7 +540,8 @@ class Coordinator {
                     note ??
                     '[bridge note] Your connection to the API dropped and you were restarted. If the last message from a session above has no reply from you yet, handle it now; otherwise reply with only the header line.',
                 },
-              }),
+              })
+            },
             2000
           )
         }
@@ -533,24 +560,65 @@ class Coordinator {
   }
 
   /**
-   * Which of the person's email and calendar connectors work now (tools/connectors.mjs). One the running process
-   * doesn't have yet, because it was added after it started: it restarts once this reply is out, then carries on.
+   * Their own email and calendar servers, looked for once a day while nothing else is going on, so the first question
+   * about the calendar doesn't have to wait for it.
    */
-  async connectors() {
-    if (!connectorsOn()) return null
+  async lookForOwn() {
+    if (!connectorsOn() || Date.now() - lookedAt() < 24 * 3600_000) return
     const now = await freshStatus(env.get('CLAUDE_BIN') || 'claude', env.get('COORDINATOR_CWD') || path.join(this.#root, 'coordinator'))
-    if (!now) return null
-    const running = await new Promise<any[]>((resolve) => {
+    if (!now) return
+    const changed = keepOwn([...now.own, ...now.away])
+    logger.info({ ...now.connectors, own: now.own.map((o) => o.name), changed }, 'connectors: looked')
+    if (changed && !this.#busy) this.#recycle('email and calendar servers changed')
+  }
+
+  /**
+   * What the person has for email and calendar right now (tools/connectors.mjs). Something the running process doesn't
+   * have yet, because it was added after it started: it restarts once this reply is out, then carries on.
+   * `use`: a server the person says is the one for their email or calendar, though its tools' names don't.
+   */
+  async connectors(use?: string) {
+    if (!connectorsOn()) return null
+    const named = use ? [...new Set([...namedServers(), use])] : namedServers()
+    const found = await freshStatus(env.get('CLAUDE_BIN') || 'claude', env.get('COORDINATOR_CWD') || path.join(this.#root, 'coordinator'), named)
+    if (!found) return null
+    const now = found.connectors
+    const running = await this.#servers()
+    // One that is still starting here isn't missing: another restart would only begin again.
+    const starting = running.filter((s) => s.status === 'pending').map((s) => String(s.name))
+    const working = new Set([...running.filter((s) => s.status === 'connected').map((s) => s.name), ...starting])
+    const added = [...fresh(now, readStatus(running, true)).map((k) => CONNECTORS[k].label as string), ...found.own.filter((o) => !working.has(o.name)).map((o) => `their own server ${o.name} (${o.can.join(' and ')})`)]
+    keepOwn([...found.own, ...found.away], named.filter((n) => !found.others.includes(n)))
+    logger.info({ ...now, own: found.own.map((o) => o.name), notWorking: found.notWorking, added }, 'connectors: checked')
+    if (added.length)
+      this.#restartNote = `[bridge note] You were restarted and can now use: ${added.join(', ')}. If the person asked for something that needs it, do it now and reply to them; otherwise reply with only the header line.`
+    const oneProject = elsewhere().filter((e) => !found.own.some((o) => o.name === e.name))
+    return {
+      connectors: { Gmail: now.gmail, 'Google Calendar': now.calendar, 'Outlook (Microsoft 365)': now.microsoft },
+      own: found.own.map((o) => ({ name: o.name, can: o.can })),
+      ...(found.notWorking.length ? { notWorking: found.notWorking } : {}),
+      ...(found.others.length ? { others: found.others } : {}),
+      ...(oneProject.length ? { elsewhere: oneProject } : {}),
+      claudeAccount: claudeAccount(),
+      ...(added.length ? { restarting: added } : starting.length ? { starting, next: 'Still starting: look for its tools again in ten seconds.' } : {}),
+    }
+  }
+
+  /** The servers the running helper has, each with its status. */
+  #servers(): Promise<any[]> {
+    return new Promise((resolve) => {
       const id = randomUUID()
       setTimeout(() => this.#statusAsks.delete(id) && resolve([]), 3000)
       this.#statusAsks.set(id, resolve)
       this.#write({ type: 'control_request', request_id: id, request: { subtype: 'mcp_status' } })
     })
-    const added = fresh(now, readStatus(running, true)).map((k) => CONNECTORS[k].label)
-    logger.info({ ...now, added }, 'connectors: checked')
-    if (added.length)
-      this.#restartNote = `[bridge note] You were restarted and can now use: ${added.join(', ')}. If the person asked for something that needs it, do it now and reply to them; otherwise reply with only the header line.`
-    return { ...now, ...(added.length ? { restarting: added } : {}) }
+  }
+
+  /** After a restart: a server of their own (often fetched by npx) can need a while before its tools are there. Up to 20 s. */
+  async #serversReady() {
+    if (!connectorsOn()) return
+    for (const until = Date.now() + 20_000; Date.now() < until; await new Promise((r) => setTimeout(r, 1000)))
+      if (!(await this.#servers()).some((s) => s.status === 'pending')) return
   }
 
   #onMessage(msg: any) {
@@ -618,7 +686,7 @@ class Coordinator {
         this.#publishContext()
         this.#maybeCompact()
         this.#maybeReload()
-        if (this.#restartNote) setTimeout(() => this.#restartNote && !this.#busy && this.#recycle('connectors', this.#restartNote), 300)
+        if (this.#restartNote) setTimeout(() => this.#restartNote && !this.#busy && this.#recycle('instructions changed', this.#restartNote), 300)
         return
     }
   }
@@ -738,8 +806,8 @@ class Coordinator {
     const turnId = this.#active[0]?.id ?? 'unknown'
     const input = block.input ?? {}
     this.#toolUses.set(block.id, { turnId, name: block.name, to: input.to })
-    if (String(block.name).startsWith('mcp__google-workspace__')) return this.#onToolUseCalendar(turnId, block.name, input)
-    if (String(block.name).startsWith('mcp__claude_ai_')) {
+    if (isOwner() && String(block.name).startsWith('mcp__google-workspace__')) return this.#onToolUseCalendar(turnId, block.name, input)
+    if (String(block.name).startsWith('mcp__')) {
       this.#onToolUseCalendar(turnId, block.name, input)
       return hub.publish({ type: 'activity', id: turnId, label: /calendar|event|meeting|suggest_time/i.test(block.name) ? 'Checking your calendar' : 'Looking at your email' })
     }
@@ -768,11 +836,8 @@ class Coordinator {
   }
 
   #onToolUseCalendar(turnId: string, name: string, input: any) {
-    const action = { createCalendarEvent: 'added', updateCalendarEvent: 'changed', deleteCalendarEvent: 'removed', create_event: 'added', update_event: 'changed', delete_event: 'removed' }[name.replace(/^mcp__(google-workspace|claude_ai_Google_Calendar)__/, '')]
-    if (!action) return
-    const title = typeof input.summary === 'string' ? input.summary.slice(0, 80) : undefined
-    const when = String(input.startDateTime ?? input.startDate ?? input.startTime ?? '') || undefined
-    hub.publish({ type: 'turn.tag', id: turnId, kind: 'calendar', action, title, when })
+    const tag = calendarTag(name, input)
+    if (tag) hub.publish({ type: 'turn.tag', id: turnId, kind: 'calendar', ...tag })
   }
 
   #onToolResult(block: any) {
@@ -850,9 +915,18 @@ class Coordinator {
       if (!repeat) this.#limitSaidAt = Date.now()
       raw = repeat ? '' : `[[state=blocked]] ${limit}`
     }
-    const { media: files, links, choices, ...parsed } = raw.trim()
+    const { media: files, links, choices, drafts, ...parsed } = raw.trim()
       ? parseReply(raw)
-      : { state: 'info' as TurnState, target: null, text: '', media: [], links: [] as ReplyLink[], choices: [] as string[] }
+      : { state: 'info' as TurnState, target: null, text: '', media: [], links: [] as ReplyLink[], choices: [] as string[], drafts: [] as string[] }
+    // One message at a time: a yes must be about one.
+    if (drafts.length) {
+      const told = whatsapp.tell(drafts[0])
+      if (told) {
+        parsed.state = 'question'
+        parsed.text = [parsed.text, told].filter(Boolean).join('\n')
+        if (!choices.length) choices.push(...draftChoices(parsed.text))
+      } else parsed.text = [parsed.text, "(That message isn't waiting any more. Ask me to write it again.)"].filter(Boolean).join('\n')
+    }
     if (turn) {
       turn.status = 'completed'
       turn.result = parsed
@@ -907,6 +981,19 @@ class Coordinator {
 
 const coordinator = new Coordinator()
 export default coordinator
+
+/** A calendar change as Chat's label: every server has its own names for it (createCalendarEvent, create-event, manage_event…). */
+export function calendarTag(name: string, input: any) {
+  const tool = name.replace(/^mcp__.+?__/, '')
+  if (!/event|meeting|appointment/i.test(tool) || /^(get|list|search|find|read|respond)/i.test(tool)) return null
+  const verb = /^manage/i.test(tool) ? String(input?.action ?? '') : tool
+  const action = /create|add|insert|book|schedule/i.test(verb) ? 'added' : /delete|remove|cancel/i.test(verb) ? 'removed' : /update|edit|modify|change|move/i.test(verb) ? 'changed' : null
+  if (!action) return null
+  const title = [input?.summary, input?.title, input?.subject].find((t) => typeof t === 'string')?.slice(0, 80)
+  const start = input?.startDateTime ?? input?.startDate ?? input?.startTime ?? input?.start_time ?? input?.start
+  const when = String((typeof start === 'object' ? (start?.dateTime ?? start?.date) : start) ?? '') || undefined
+  return { action, title, when }
+}
 
 /**
  * A reminder the coordinator set or cancelled with tools/reminder.mjs, for Chat's label: `set "YYYY-MM-DD HH:MM" <text>`,

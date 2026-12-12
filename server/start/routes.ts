@@ -139,6 +139,32 @@ router
           const r = await consoleLink()
           return response.status(r.status).send(r.body)
         })
+        // Settings › WhatsApp (other people's copies; services/whatsapp.ts). The page asks for this every 2 s while something moves.
+        router.get('whatsapp', async () => {
+          const { default: whatsapp } = await import('#services/whatsapp')
+          const v = whatsapp.view()
+          return { ...v, existing: v.available && !v.session ? (await whatsapp.existing()).map((s) => s.name) : [] }
+        })
+        // Returns at once: the first time takes a minute or two, longer than a request through the tunnel may.
+        router.post('whatsapp/connect', async ({ request, response }) => {
+          const { default: whatsapp } = await import('#services/whatsapp')
+          try {
+            if (request.input('agreed') !== true) throw new Error('Read the note about WhatsApp first.')
+            whatsapp.check(request.input('number'))
+          } catch (e) {
+            return response.badRequest({ error: (e as Error).message })
+          }
+          void whatsapp.connect(request.input('number'), { agreed: true }).catch(() => {}) // shown by the next GET
+          return { ...whatsapp.view(), existing: [] }
+        })
+        router.post('whatsapp/use', async ({ request, response }) => {
+          const { default: whatsapp } = await import('#services/whatsapp')
+          return whatsapp.use(String(request.input('session') ?? '')).catch((e) => response.badRequest({ error: e.message }))
+        })
+        router.post('whatsapp/disconnect', async () => {
+          const { default: whatsapp } = await import('#services/whatsapp')
+          return { ...(await whatsapp.disconnect({ agreed: true })), existing: [] }
+        })
         // Underboss invites from the Live screen's ☰ menu (2026-12-11): through this computer's own Underboss link
         // (its member token, or the owner's admin key on Menawer's Mac), so the app needs no site sign-in
         // (services/underboss_invites.ts). Older apps never ask.
@@ -242,16 +268,18 @@ router.get('/api/tts/stream/:id', [SpeechController, 'ttsStreamPlay']).where('id
 // Local-only endpoints, for scripts on this computer (`node bin/ring.mjs "message"`, the
 // blocked-action hook): the request must come from loopback without the tunnel's forwarding
 // headers, and carry the token in storage/local-token (readable by the Mac's user alone).
+const onThisComputer = (request: HttpContext['request']) =>
+  !(request.header('cf-connecting-ip') || request.header('x-forwarded-for')) && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.request.socket.remoteAddress ?? '')
+function sameToken(given: unknown, token: string) {
+  const g = Buffer.from(String(given ?? ''))
+  return token.length >= 32 && g.length === Buffer.byteLength(token) && crypto.timingSafeEqual(g, Buffer.from(token))
+}
 function isLocal(request: HttpContext['request']) {
-  const viaTunnel = request.header('cf-connecting-ip') || request.header('x-forwarded-for')
-  const loopback = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.request.socket.remoteAddress ?? '')
   let token = ''
   try {
     token = fs.readFileSync(path.join(projectRoot(), 'storage', 'local-token'), 'utf8').trim()
   } catch {}
-  const given = Buffer.from(String(request.header('x-local-token') ?? ''))
-  const ok = token.length >= 32 && given.length === Buffer.byteLength(token) && crypto.timingSafeEqual(given, Buffer.from(token))
-  return !viaTunnel && loopback && ok
+  return onThisComputer(request) && sameToken(request.header('x-local-token'), token)
 }
 router.post('/local/ring', async ({ request, response }) => {
   if (!isLocal(request)) return response.forbidden({ error: 'Local only' })
@@ -375,11 +403,51 @@ router.get('/local/status', async ({ request, response }) => {
   return { coordinator: { status: c.status, busy: c.busy }, paired: pairedInfo(), origin: env.get('PUBLIC_ORIGIN') ?? '', quiet: quiet() }
 })
 
-// Other people's copies: which email and calendar connectors their Claude account has (`node tools/connectors.mjs`).
+// Other people's copies: what they have for email and calendar, connectors or servers of their own (`node tools/connectors.mjs`).
 router.post('/local/connectors', async ({ request, response }) => {
   if (!isLocal(request)) return response.forbidden({ error: 'Local only' })
   const { default: coordinator } = await import('#services/coordinator')
-  return (await coordinator.connectors()) ?? response.status(503).send({ error: "Claude didn't say which accounts are connected. Try again in a minute." })
+  const use = request.input('use')
+  return (await coordinator.connectors(typeof use === 'string' && use.trim() ? use.trim().slice(0, 100) : undefined)) ?? response.status(503).send({ error: "Claude didn't say which accounts are connected. Try again in a minute." })
+})
+
+// The WhatsApp add-on, other people's copies (services/whatsapp.ts): the coordinator's command (`node tools/whatsapp.mjs`).
+router.post('/local/whatsapp', async ({ request, response }) => {
+  if (!isLocal(request)) return response.forbidden({ error: 'Local only' })
+  const { default: whatsapp } = await import('#services/whatsapp')
+  if (!whatsapp.available) return response.notFound({ error: "WhatsApp isn't available on this computer." })
+  const value = String(request.input('value') ?? '').trim().slice(0, 200)
+  try {
+    switch (request.input('op')) {
+      case 'status':
+        return whatsapp.view()
+      case 'connect':
+        return await whatsapp.connect(value, { fresh: request.input('fresh') === true })
+      case 'use':
+        return await whatsapp.use(value)
+      case 'drafts':
+        return { drafts: whatsapp.drafts() }
+      case 'send':
+        return await whatsapp.send(value)
+      case 'cancel':
+        return whatsapp.cancel(value)
+      case 'disconnect':
+        return await whatsapp.disconnect()
+      case 'remove': // Underboss is being uninstalled (plugin/scripts/voice.mjs); the coordinator's command has no such word
+        return await whatsapp.disconnect({ agreed: true })
+      default:
+        return response.badRequest({ error: 'Unknown op' })
+    }
+  } catch (e) {
+    return response.status(409).send({ error: (e as Error).message })
+  }
+})
+// Its session's own door (tools/whatsapp/mcp.mjs): reading and preparing only, with a token that opens nothing else.
+router.post('/local/whatsapp/chats', async ({ request, response }) => {
+  const { default: whatsapp } = await import('#services/whatsapp')
+  if (!whatsapp.available || !onThisComputer(request) || !sameToken(request.header('x-whatsapp-token'), whatsapp.token)) return response.forbidden({ error: 'Local only' })
+  const args = request.input('args')
+  return whatsapp.session(String(request.input('op') ?? ''), args && typeof args === 'object' ? args : {}).catch((e) => response.status(409).send({ error: e.message }))
 })
 
 // Directions or a web page on his phone (`node tools/phone.mjs maps <place>` | `link <url> [title]`,

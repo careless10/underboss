@@ -131,6 +131,9 @@ export default await Env.create(new URL('../', import.meta.url), {
   COORDINATOR_NAME: Env.schema.string.optional(),
   // A friend's first name, for the prompts written about this bridge's person (services/user_name.ts). Unset on Menawer's own.
   VOICE_USER_NAME: Env.schema.string.optional(),
+  // The WhatsApp add-on (services/whatsapp.ts), other people's copies only: 'on' shows it while it isn't released. And its session's model.
+  WHATSAPP_ADDON: Env.schema.string.optional(),
+  WHATSAPP_MODEL: Env.schema.string.optional(),
   // The app this bridge pairs with: voicedev on the Voice Dev test bridge (the web sign-in page's link).
   APP_SCHEME: Env.schema.string.optional(),
   COORDINATOR_MODEL: Env.schema.string.optional(),

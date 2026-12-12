@@ -1,0 +1,9 @@
+{
+  "name": "underboss-whatsapp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "baileys": "7.2.1"
+  }
+}

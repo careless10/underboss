@@ -93,6 +93,34 @@ function failure(r: Result): Result {
 
 const base = (l: Link) => (l.kind === 'owner' ? '/admin' : '/api/me')
 
+/** Someone this person invited: `at` is when they joined, or when the newest waiting invite was made. */
+export type Invited = { name: string | null; joined: boolean; at: number }
+
+// The names our own tests use on the live server. They're invites of the owner, but nobody he invited.
+const TESTS = new Set(['setup test', 'payment check'])
+const keyOf = (name: string | null) => (name ?? '').trim().replace(/\s+/g, ' ').toLowerCase()
+const nameOf = (i: Invite) => (i.for ?? i.usedBy)?.trim() || null
+
+/**
+ * The "People" list on the app's Invites page (Menawer by voice, 2026-12-13: "as the admin, why can't I see who I
+ * already invited?"; before, only waiting invites were shown). One line per person, whoever set up twice included;
+ * a cancelled or run-out invite is nobody; invites without a name can't be put together, so each has its own line.
+ */
+export function invitedPeople(invites: Invite[]): Invited[] {
+  const people = new Map<string, Invited>()
+  for (const i of invites) {
+    if (i.state !== 'used' && i.state !== 'open') continue
+    const name = nameOf(i)
+    const joined = i.state === 'used'
+    const at = joined ? (i.usedAt ?? i.createdAt) : i.createdAt
+    const key = keyOf(name) || `code:${i.code}`
+    const had = people.get(key)
+    if (!had || (joined && !had.joined)) people.set(key, { name, joined, at })
+    else if (joined === had.joined) had.at = joined ? Math.min(had.at, at) : Math.max(had.at, at)
+  }
+  return [...people.values()].sort((a, b) => b.at - a.at)
+}
+
 /** Who this computer is on Underboss, how many invites are left (null = no limit) and its invites, newest first. */
 export async function invitesState(root?: string): Promise<Result> {
   const link = await underbossLink(root)
@@ -100,7 +128,8 @@ export async function invitesState(root?: string): Promise<Result> {
   const r = await ask(link, 'GET', link.kind === 'owner' ? '/admin/state' : '/api/me')
   if (r.status !== 200) return failure(r)
   const me = (r.body.me ?? {}) as Record<string, unknown>
-  const invites = (Array.isArray(r.body.invites) ? r.body.invites : []) as Invite[]
+  const all = (Array.isArray(r.body.invites) ? r.body.invites : []) as Invite[]
+  const invites = link.kind === 'owner' ? all.filter((i) => !TESTS.has(keyOf(nameOf(i)))) : all
   return {
     status: 200,
     body: {
@@ -110,6 +139,7 @@ export async function invitesState(root?: string): Promise<Result> {
       invitesLeft: typeof me.invitesLeft === 'number' ? me.invitesLeft : null,
       allowance: typeof me.allowance === 'number' ? me.allowance : null,
       invites: invites.map(pick).sort((a, b) => b.createdAt - a.createdAt),
+      invited: invitedPeople(invites),
     },
   }
 }
@@ -126,11 +156,12 @@ const pick = (i: Invite): Invite => ({
   usedAt: i.usedAt ?? null,
 })
 
-/** A new invite, optionally for a name (1 to 40 characters, the server checks). */
+/** A new invite, always for a name (Menawer, 2026-12-13), so it's clear later who each one was for. */
 export async function newInvite(forName: unknown, root?: string): Promise<Result> {
   const link = await underbossLink(root)
   if (!link) return { status: 409, body: { error: 'not_linked', message: String(NOT_LINKED.body.message) } }
-  const name = typeof forName === 'string' && forName.trim() ? forName.trim().slice(0, 40) : null
+  const name = typeof forName === 'string' ? forName.trim().slice(0, 40) : ''
+  if (!name) return { status: 400, body: { error: 'no_name', message: 'Write who the invite is for first.' } }
   const r = await ask(link, 'POST', `${base(link)}/invites`, { for: name })
   if (r.status !== 201) return failure(r)
   return { status: 201, body: { code: r.body.code, shown: r.body.shown, url: r.body.url, for: r.body.for ?? null, expiresAt: r.body.expiresAt, invitesLeft: r.body.invitesLeft ?? null } }
