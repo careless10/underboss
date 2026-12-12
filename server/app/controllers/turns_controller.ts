@@ -18,7 +18,7 @@ import { cleanTranscript, transcribe, transcriptionPrompt, SpeechError } from '#
 import { sessionVocabulary } from '#services/sessions'
 import { directSession } from '#services/liveg'
 import { attachedLines, findAttachment } from '#services/attachments'
-import { noteToWav } from '#services/voice_note'
+import { keepNote, keptNote, noteAudio, noteLook, noteToWav, noteWasSent } from '#services/voice_note'
 import { addSegment, joinTurn, SegmentError } from '#services/turn_segments'
 import { MIN_SPEECH_MS, speechInWav } from '#services/speech_vad'
 import {
@@ -228,6 +228,8 @@ export default class TurnsController {
    * Form  id + audio (one recording)  spoken command: transcribed, then queued
    *       + segments=N (Fake real-time with Smart Turn): `audio` is the last piece, the N earlier
    *         ones came through POST /api/turns/:id/segment; they're joined first (409 + `missing` if not all arrived)
+   *       + note=<seconds>, wave=<bars> (a voice note in Chat): its recording and words are kept, so it can be played again
+   *         and is transcribed only once, however often it's sent
    * Replies 202 at once; the answer arrives on /api/events. Safe to retry with the same id.
    */
   async store({ request, response }: HttpContext) {
@@ -243,6 +245,13 @@ export default class TurnsController {
     let text: string
     let source: 'voice' | 'text'
     let saidLine: string | null = null // the quick line, if it came in time for the coordinator
+    const note = audio ? noteLook(request.input('note'), request.input('wave')) : null
+    const kept = note ? keptNote(id) : null
+    // Sent before the bridge last restarted (so it isn't among the turns above): the phone only missed the answer.
+    if (kept?.sent) {
+      if (audio?.tmpPath) await fs.rm(audio.tmpPath, { force: true })
+      return response.ok({ duplicate: true })
+    }
 
     if (audio || liveOnly) {
       source = 'voice'
@@ -260,12 +269,13 @@ export default class TurnsController {
       let quickJob: Promise<QuickLine | null> | null = null
       const wantQuick = request.input('quick') === '1' && quickLineAvailable()
       try {
+        if (!job && kept) job = Promise.resolve({ text: kept.text, empty: false }) // its words are already written
         if (!job && !audio) {
           job = liveHeard(id, Number(request.input('samples') ?? 0))
           inflight.set(key, job)
         }
         if (!job && audio?.tmpPath) {
-          // Read into memory and delete the temp file right away: no recordings are kept.
+          // Read into memory and delete the temp file right away: only voice notes are kept (keepNote, once they have words).
           const buf: Buffer<ArrayBufferLike> = await fs.readFile(audio.tmpPath)
           await fs.rm(audio.tmpPath, { force: true })
           const name = audio.clientName || `speech.${audio.extname || 'm4a'}`
@@ -320,6 +330,11 @@ export default class TurnsController {
                 ? wavTranscriber(vocab)(buf, '')
                 : transcribeNote(buf, name, type, vocab, heardMs)
             )
+            if (note)
+              job = job.then(async (r) => {
+                if (!r.empty) await keepNote(id, buf, { ...note, text: r.text })
+                return r
+              })
           }
           inflight.set(key, job)
         }
@@ -406,7 +421,8 @@ export default class TurnsController {
     if (saidLine) text = `${text}\n${alreadySaid(saidLine)}`
 
     try {
-      const { turn, duplicate } = coordinator.submit(id, text, source, shown)
+      const { turn, duplicate } = coordinator.submit(id, text, source, shown, note ?? undefined)
+      if (note) await noteWasSent(id)
       return response.accepted({ duplicate, turn })
     } catch (error) {
       return response.serviceUnavailable({ error: (error as Error).message })
@@ -463,6 +479,14 @@ export default class TurnsController {
     const turn = isTurnId(params.id) ? coordinator.getTurn(params.id) : undefined
     if (!turn) return response.notFound({ error: 'Unknown turn' })
     return turn
+  }
+
+  /** GET /api/turns/:id/audio: the recording of a voice note sent in Chat, to play it again (services/voice_note.ts). */
+  async audio({ params, response }: HttpContext) {
+    const file = isTurnId(params.id) ? noteAudio(params.id) : null
+    if (!file) return response.notFound({ error: 'This recording is no longer on your computer.' })
+    response.type('audio/mp4')
+    return response.download(file)
   }
 
   /** POST /api/interrupt: ask Claude to stop the turn it's working on. */

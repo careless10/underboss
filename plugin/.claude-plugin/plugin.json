@@ -1,6 +1,6 @@
 {
   "name": "underboss",
-  "version": "0.6.16",
+  "version": "0.6.17",
   "description": "Talk to your Claude Code sessions from your phone. Sets up the Underboss bridge on this computer, keeps it running, and sends your sessions' permission prompts to the Underboss app.",
   "author": {
     "name": "Uniqarn"

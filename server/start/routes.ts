@@ -70,6 +70,7 @@ router
         router.post('turns', [TurnsController, 'store'])
         router.post('turns/:id/segment', [TurnsController, 'segment']) // Smart Turn pieces (services/turn_segments.ts)
         router.get('turns/:id', [TurnsController, 'show'])
+        router.get('turns/:id/audio', [TurnsController, 'audio']) // a voice note from Chat, to play it again
         // Fake real-time and Tap: was this reply read aloud to the end, or cut off? (services/spoken.ts)
         router.post('turns/:id/spoken', async ({ params, request, response }) => {
           const { markSpoken } = await import('#services/spoken')

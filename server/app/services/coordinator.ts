@@ -247,7 +247,7 @@ class Coordinator {
    * double tap) returns the existing record and is never sent to Claude twice. `shown`: what his
    * Chat shows when Claude gets a tagged version (the tags are for Claude only).
    */
-  submit(id: string, text: string, source: TurnSource, shown = text): { turn: TurnRecord; duplicate: boolean } {
+  submit(id: string, text: string, source: TurnSource, shown = text, note?: { secs: number; wave: string }): { turn: TurnRecord; duplicate: boolean } {
     const existing = this.#turns.get(id)
     if (existing) return { turn: existing, duplicate: true }
     if (!this.#proc || this.#status === 'down') {
@@ -261,7 +261,7 @@ class Coordinator {
     if (!this.#busy) this.#lastOutputAt = Date.now()
     this.#turns.set(id, turn)
     this.#trimTurns()
-    hub.publish({ type: 'turn.queued', id, text: shown, source })
+    hub.publish({ type: 'turn.queued', id, text: shown, source, ...(note ? { note } : {}) })
     this.#write({ type: 'user', uuid: id, message: { role: 'user', content: text } })
     return { turn, duplicate: false }
   }

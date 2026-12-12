@@ -221,7 +221,7 @@ function SettingsForm({ settings, updateSettings, status, onTestVoice, onSignOut
 
       <div className="about">
         <p>
-          Speech: {status?.speech.sttModel ?? '…'} → Claude → {status?.speech.ttsModel ?? '…'}. Recordings are not stored.
+          Speech: {status?.speech.sttModel ?? '…'} → Claude → {status?.speech.ttsModel ?? '…'}. Only voice notes sent in Chat are kept, on this computer.
           The voice is an OpenAI preset, not the ChatGPT app voice.
         </p>
         <p>Tip: Share › Add to Home Screen for a full-screen app (needed for notifications on iPhone).</p>

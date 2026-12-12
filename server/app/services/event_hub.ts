@@ -15,7 +15,8 @@ export type HubEventBody =
   | { type: 'coordinator'; status: 'starting' | 'ready' | 'restarting' | 'down'; detail?: string }
   /** How full the coordinator's context is: tokens now, and where the bridge compacts it. */
   | { type: 'coordinator.context'; tokens: number; limit: number; compacting: boolean }
-  | { type: 'turn.queued'; id: string; text: string; source: TurnSource }
+  /** `note`: a voice note sent in Chat, shown and played as one (services/voice_note.ts); `text` is its words. */
+  | { type: 'turn.queued'; id: string; text: string; source: TurnSource; note?: { secs: number; wave: string } }
   | {
       type: 'live'
       status: 'connecting' | 'started' | 'closed'
