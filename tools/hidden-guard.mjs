@@ -27,7 +27,7 @@ if (input.tool_name === 'SendMessage') {
   if (names.includes(to)) hit = to
 } else if (input.tool_name === 'Bash') {
   const cmd = String(args.command ?? '')
-  if (/revive\.py|compact\.mjs/.test(cmd)) {
+  if (/revive\.(py|mjs)|compact\.mjs/.test(cmd)) {
     const words = cmd.toLowerCase().match(/[^\s"'=]+/g) ?? []
     hit = names.find((n) => words.includes(n)) ?? null
   }

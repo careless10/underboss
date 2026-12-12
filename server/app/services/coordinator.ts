@@ -306,6 +306,7 @@ class Coordinator {
       .replaceAll('__CALLBACK__', callback)
       .replaceAll('__REMINDER__', reminder)
       .replaceAll('__PHONE__', phone)
+      .replaceAll('__REVIVE__', tool('revive.mjs'))
       .replaceAll('__ABOUT__', aboutThem(about))
       .replaceAll('__CONNECTORS__', mailAndCalendar(tool('connectors.mjs')))
       .replaceAll('__LANGUAGE__', writingRule()) + (spokenWordsRule() ? `\n\n${personalize(spokenWordsRule())}\n` : '')
@@ -325,7 +326,7 @@ class Coordinator {
       `Bash(node ${callback}:*)`,
       `Bash(node ${reminder}:*)`,
       `Bash(node ${phone}:*)`,
-      ...(isOwner() ? [] : [`Bash(node ${about}:*)`]),
+      ...(isOwner() ? [] : [`Bash(node ${about}:*)`, `Bash(node ${tool('revive.mjs')}:*)`]),
       `Bash(python3 ${home}/.claude/${revive}:*)`,
       `Bash(python3 ~/.claude/${revive}:*)`,
       `Bash(python3 -I ${home}/.claude/${revive}:*)`,
@@ -742,7 +743,7 @@ class Coordinator {
         else if (cmd.includes('codex-')) hub.publish({ type: 'turn.tag', id: turnId, kind: 'codex' })
         const label = cmd.includes('last-reply')
           ? 'Reading the last response'
-          : cmd.includes('revive.py')
+          : /revive\.(py|mjs)/.test(cmd)
             ? 'Reviving a session'
             : cmd.includes('codex-')
               ? 'Contacting Codex'
