@@ -11,6 +11,7 @@ import logger from '@adonisjs/core/services/logger'
 import env from '#start/env'
 import hub, { type TurnSource, type TurnState } from '#services/event_hub'
 import { registerMedia } from '#services/media'
+import { stopRinging } from '#services/ring_line'
 import { usageLimitMessage } from '#services/voice_guard'
 
 /**
@@ -580,6 +581,7 @@ class Coordinator {
   callOpened(key: string) {
     this.#calls.add(key)
     clearTimeout(this.#compactTimer)
+    stopRinging() // he is on a call now, on whichever phone
   }
 
   callClosed(key: string) {

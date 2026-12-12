@@ -10,6 +10,7 @@ import coordinator from '#services/coordinator'
 import { listSessions } from '#services/sessions'
 import { apnsConfigured, sendApns } from '#services/apns'
 import { handsFreeActive, presenceMode, setVisible } from '#services/presence'
+import { canRingPhones, notifyPhones, ringPhones } from '#services/ring_line'
 import { classify } from '#services/queue'
 
 /**
@@ -84,8 +85,10 @@ export function setNotifyPrefs(next: Partial<NotifyPrefs>): NotifyPrefs {
 
 export function nativeStatus() {
   const list = loadNatives()
-  return { configured: apnsConfigured(), devices: list.length, canRing: list.some((d) => d.voip) }
+  return { configured: apnsConfigured(), devices: list.length, canRing: canRing() }
 }
+/** An iPhone registered for calls, or an Android phone with its line open (services/ring_line.ts). */
+const canRing = () => loadNatives().some((d) => d.voip) || canRingPhones()
 
 async function notifyNative(payload: { title: string; body: string; tag?: string; url?: string }) {
   let sent = 0
@@ -99,7 +102,7 @@ async function notifyNative(payload: { title: string; body: string; tag?: string
   return sent
 }
 
-/** Ring the phone: a VoIP push that shows the iOS incoming-call screen (CallKit). */
+/** Ring the phone: a VoIP push that shows the iOS incoming-call screen (CallKit), and every Android phone on its own line. */
 export async function ring(text: string, from: string | null, opts: { always?: boolean } = {}) {
   if (!prefs.rings && !opts.always) {
     logger.info({ from }, 'push: rings are off in his settings, sending a notification instead')
@@ -114,6 +117,7 @@ export async function ring(text: string, from: string | null, opts: { always?: b
     else if (r.status === 410 || r.reason === 'BadDeviceToken' || r.reason === 'Unregistered') d.voip = undefined
   }
   saveNatives()
+  sent += ringPhones(pretty(from), text)
   logger.info({ sent }, 'push: rang the phone')
   return sent
 }
@@ -159,11 +163,11 @@ export const callbackStatus = () => ({
   armed: callbackArmed(),
   until: callbackUntil > Date.now() ? new Date(callbackUntil).toISOString() : null,
   rings: prefs.rings,
-  phone: loadNatives().some((d) => d.voip),
+  phone: canRing(),
   held: Object.keys(held),
 })
 // Rings off: a "call me later" falls back to the usual notifications.
-export const callbackArmed = () => prefs.rings && Date.now() < callbackUntil && loadNatives().some((d) => d.voip)
+export const callbackArmed = () => prefs.rings && Date.now() < callbackUntil && canRing()
 
 const NEEDS_HIM = new Set(['blocked', 'question', 'error'])
 
@@ -348,7 +352,7 @@ export async function notify(payload: { title: string; body: string; tag?: strin
     return 0
   }
   load()
-  let sent = await notifyNative(payload).catch(() => 0)
+  let sent = (await notifyNative(payload).catch(() => 0)) + notifyPhones(payload.title, payload.body)
   if (!subs.length) return sent
   await Promise.all(
     subs.map(async (sub) => {

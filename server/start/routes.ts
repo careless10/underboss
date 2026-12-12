@@ -28,6 +28,7 @@ const LiveController = () => import('#controllers/live_controller')
 const MediaController = () => import('#controllers/media_controller')
 const QueueController = () => import('#controllers/queue_controller')
 const PushController = () => import('#controllers/push_controller')
+const RingController = () => import('#controllers/ring_controller')
 const NotesController = () => import('#controllers/notes_controller')
 const AliasesController = () => import('#controllers/aliases_controller')
 const PermissionsController = () => import('#controllers/permissions_controller')
@@ -183,6 +184,10 @@ router
         router.get('push/prefs', [PushController, 'prefs'])
         router.post('push/prefs', [PushController, 'setPrefs'])
         router.post('presence', [PushController, 'presence'])
+        // Android's line for rings and notifications, without Google (services/ring_line.ts).
+        router.get('ring/line', [RingController, 'line'])
+        router.post('ring/state', [RingController, 'state'])
+        router.post('ring/off', [RingController, 'off'])
         // Fake real-time running on the phone (build 83+, every 30 s while on): it says updates itself, so no ring or notification (presence.ts).
         router.post('handsfree', async ({ request }) => {
           const { setHandsFree } = await import('#services/presence')

@@ -45,10 +45,13 @@ export default class PushController {
     return nativeStatus()
   }
 
-  /** POST /api/push/test-call → rings the native app once (Settings › Test a call). */
+  /** POST /api/push/test-call { text?, seconds? } → rings the native app once, now or after a few seconds (time to lock the phone). */
   async testCall({ request }: HttpContext) {
     const text = String(request.input('text') || 'This is a test call from Underboss. Everything is working.').slice(0, 500)
-    return { rang: await ring(text, 'voice', { always: true }) }
+    const seconds = Math.min(60, Math.max(0, Number(request.input('seconds')) || 0))
+    if (!seconds) return { rang: await ring(text, 'voice', { always: true }) }
+    setTimeout(() => ring(text, 'voice', { always: true }).catch(() => 0), seconds * 1000)
+    return { rang: 0, in: seconds }
   }
 
   /** GET /api/push/prefs → his switches: { notifications, rings }. */
