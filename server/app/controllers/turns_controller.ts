@@ -9,8 +9,8 @@ import {
   recentContext,
   type QuickLine,
 } from '#services/quick_line'
-import { callBackPromise, endedNote, endingOf, endingsEnabled, ENDING_WAIT_MS, lineOrFarewell, mightEnd } from '#services/ending'
-import { armCallback } from '#services/push'
+import { endedNote, endingOf, endingsEnabled, ENDING_WAIT_MS, lineOrFarewell, mightEnd } from '#services/ending'
+import { armCallback, callBackPromise } from '#services/push'
 import { setVoiceLeaving } from '#services/presence'
 import fs from 'node:fs/promises'
 import type { HttpContext } from '@adonisjs/core/http'

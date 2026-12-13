@@ -16,7 +16,7 @@ import { projectRoot } from '#services/paths'
 import { personalize, personalizeDescriptions } from '#services/user_name'
 import { isPending } from '#services/secrets'
 import { geminiUpstream, noteBalance, RELAY_CLOSE } from '#services/relay'
-import { armCallback, considerCallback, notify, notifyPrefs } from '#services/push'
+import { armCallback, callBackPromise, considerCallback, notify, reachNote } from '#services/push'
 import { addLine, listLines } from '#services/transcript'
 import { FIRST_HELLO, isOwner, languageName, languageOf, languages, liveLanguages, needsInterview, speakingRule } from '#services/profile'
 import { historyTurns, namesNoSession, passOnText, saidAllow, saidTalkDirectly, shouldPassOn, spokenAction, type HistoryTurn } from '#services/voice_guard'
@@ -1084,14 +1084,14 @@ export class Relay {
           this.#ending = true
           const pending = conversation.unspoken.splice(0)
           this.#log('info', `end_call: ${this.#endReason === 'user_goodbye' ? 'he said goodbye' : 'he asked to be called back later'}`, { unspoken: pending.length })
-          // He switched call-back rings off in the app's Settings: don't promise a call.
-          const prefs = notifyPrefs()
+          // Rings switched off in the app's Settings, or no phone here that can ring: don't promise a call.
+          const promise = this.#endReason === 'user_asked' ? callBackPromise() : 'call'
           const noRing =
-            this.#endReason === 'user_asked' && !prefs.rings
-              ? prefs.notifications
-                ? ' Calling him back is switched off in his settings: in the goodbye, say you will send him a notification instead of calling.'
-                : ' Calling him back and notifications are both switched off in his settings: in the goodbye, say the answers will be waiting in the app.'
-              : ''
+            promise === 'notify'
+              ? ' Calling him back is not possible now: in the goodbye, say you will send him a notification instead of calling.'
+              : promise === 'app'
+                ? ' Neither a call nor a notification is possible now: in the goodbye, say the answers will be waiting in the app.'
+                : ''
           // An answer already arrived but wasn't said yet: say it before hanging up.
           const result = pending.length
             ? `Now tell him this in one or two sentences, then say a one-line goodbye: ${pending.join(' Then: ')}${noRing}`
@@ -1539,7 +1539,7 @@ export class Relay {
         if ('error' in when) return reply(`Not set: ${when.error}`)
         const r = addReminder(when.at, String(c.args?.text ?? ''), 'voice')
         this.#log('info', 'set_reminder', { at: new Date(r.at).toISOString(), text: r.text.slice(0, 80) })
-        return reply(`Set for ${spokenWhen(r.at, now)}: "${r.text}". Say in a few words that it's set and for when; don't ask him to confirm.`)
+        return reply(`Set for ${spokenWhen(r.at, now)}: "${r.text}". Say in a few words that it's set and for when; don't ask him to confirm.${reachNote() ? ` ${reachNote()}` : ''}`)
       }
       const list = pendingReminders().slice(0, 8)
       if (c.name === 'list_reminders') {

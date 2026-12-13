@@ -1,5 +1,6 @@
 import type { HttpContext } from '@adonisjs/core/http'
-import { nativeStatus, notify, notifyPrefs, presence, publicKey, registerNative, ring, setNotifyPrefs, subscribe, subscribed, unsubscribe } from '#services/push'
+import { registerIphone } from '#services/iphones'
+import { nativeStatus, notify, notifyPrefs, presence, publicKey, ring, setNotifyPrefs, subscribe, subscribed, unsubscribe } from '#services/push'
 
 export default class PushController {
   /** GET /api/push?endpoint= → the server's public key, and whether this device is subscribed. */
@@ -33,7 +34,8 @@ export default class PushController {
   /** POST /api/push/native { apns?, voip? } → the native Voice app's APNs tokens. */
   async native({ request, response }: HttpContext) {
     try {
-      registerNative({ apns: request.input('apns') ?? undefined, voip: request.input('voip') ?? undefined })
+      // The phone needn't wait for Underboss's server to take it (services/iphones.ts tells it, and tries again if it can't).
+      registerIphone({ apns: request.input('apns') ?? undefined, voip: request.input('voip') ?? undefined }).catch(() => {})
       return { ok: true, ...nativeStatus() }
     } catch (error) {
       return response.badRequest({ error: (error as Error).message })

@@ -328,7 +328,9 @@ router.post('/local/reminders', async ({ request, response }) => {
   const { reminderCommand, remindersEnabled } = await import('#services/reminders')
   if (!remindersEnabled()) return response.conflict({ ok: false, error: 'Reminders are switched off on this computer.' })
   const r = reminderCommand(request.only(['action', 'time', 'in_minutes', 'text', 'number']))
-  return response.status(r.status).send(r.body)
+  const { reachNote } = await import('#services/push')
+  const say = r.body.set ? reachNote() : null
+  return response.status(r.status).send(say ? { ...r.body, say } : r.body)
 })
 // Compact a session by voice: tools/compact.mjs (the coordinator) → the same flow as the robot card.
 router.post('/local/compact', async ({ request, response }) => {

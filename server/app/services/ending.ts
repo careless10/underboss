@@ -2,7 +2,7 @@ import type { QuickLine } from '#services/quick_line'
 import logger from '@adonisjs/core/services/logger'
 import env from '#start/env'
 import { isOwner, languageName, languageNames, languageOf, languages } from '#services/profile'
-import { notifyPrefs, nativeStatus } from '#services/push'
+import { callBackPromise, type CallBack } from '#services/push'
 import { noteBalanceHeader, openaiUpstream, requestHeaders } from '#services/relay'
 import { openaiKey } from '#services/speech'
 import { personalize, userName } from '#services/user_name'
@@ -99,13 +99,7 @@ const RULES = () =>
 const SAY = (lang: string, promise: string) =>
   `\n"lang": the two-letter code of the language of his words.\n"say": "" when "end" is "no"; otherwise one short warm spoken goodbye to him in ${lang}, at most 10 everyday words, the way people say it there; for "call_back" it first says: ${promise}.`
 
-/** What a call-back becomes with his switches and phones as they are now (the same as Pro's end_call, liveg.ts). */
-export type Promise_ = 'call' | 'notify' | 'app'
-export function callBackPromise(): Promise_ {
-  const prefs = notifyPrefs()
-  if (prefs.rings && nativeStatus().canRing) return 'call'
-  return prefs.notifications ? 'notify' : 'app'
-}
+type Promise_ = CallBack
 const PROMISE: Record<Promise_, string> = { call: '"I\'ll call you"', notify: '"I\'ll send you a notification"', app: '"the answer will be in the app"' }
 
 /**
@@ -243,6 +237,6 @@ export function endedNote(e: Pick<Ending, 'end' | 'line'>, promise: Promise_ = '
   const start = `[the voice conversation ended with these words; the app said «${e.line}» and closed it.`
   const rest = 'Do whatever else the words ask for, as usual. A goodbye is not a message for any session, and needs no answer: with nothing else to do or report, reply with only the header, [[state=sent target=none]].]'
   return e.end === 'call_back'
-    ? `${start} ${promise === 'call' ? 'The call-back is already set: do not set or confirm it.' : 'Call-backs are off on this phone, so it promised a notification or the app instead: do not set one.'} If it waits for a session's work, make sure you hear when that is done (notify_when_idle). ${rest}`
+    ? `${start} ${promise === 'call' ? 'The call-back is already set: do not set or confirm it.' : 'Call-backs are off or no phone here can ring, so it promised a notification or the app instead: do not set one.'} If it waits for a session's work, make sure you hear when that is done (notify_when_idle). ${rest}`
     : `${start} ${rest}`
 }

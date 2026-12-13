@@ -1,4 +1,3 @@
-import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import webpush, { type PushSubscription } from 'web-push'
@@ -8,7 +7,7 @@ import hub, { type HubEvent } from '#services/event_hub'
 import { projectRoot } from '#services/paths'
 import coordinator from '#services/coordinator'
 import { listSessions } from '#services/sessions'
-import { apnsConfigured, sendApns } from '#services/apns'
+import { canNotifyIphones, canRingIphones, iphoneCount, iphoneWay, notifyIphones, ringIphones } from '#services/iphones'
 import { handsFreeActive, presenceMode, setVisible, voiceLeaving, whileLeaving } from '#services/presence'
 import { spokenStatus } from '#services/spoken'
 import { canRingPhones, notifyPhones, ringPhones } from '#services/ring_line'
@@ -26,40 +25,8 @@ const dir = () => path.join(projectRoot(), 'storage')
 const keyFile = () => path.join(dir(), 'push-vapid.json')
 const subFile = () => path.join(dir(), 'push-subscriptions.json')
 
-
 let vapid: { publicKey: string; privateKey: string } | null = null
 let subs: PushSubscription[] = []
-// The native Voice app (TestFlight): APNs tokens for alerts and for VoIP calls (CallKit).
-type NativeDevice = { apns?: string; voip?: string; updatedAt: number }
-const nativeFile = () => path.join(dir(), 'push-native.json')
-let natives: NativeDevice[] | null = null
-function loadNatives() {
-  if (natives) return natives
-  try {
-    natives = JSON.parse(fs.readFileSync(nativeFile(), 'utf8')) as NativeDevice[]
-  } catch {
-    natives = []
-  }
-  return natives
-}
-function saveNatives() {
-  fs.mkdirSync(dir(), { recursive: true })
-  fs.writeFileSync(nativeFile(), JSON.stringify(natives, null, 2), { mode: 0o600 })
-}
-
-/** The native app reports its tokens (either may be missing until iOS hands it out). */
-export function registerNative(device: { apns?: string; voip?: string }) {
-  const list = loadNatives()
-  const valid = (t?: string) => (t && /^[0-9a-f]{64,200}$/i.test(t) ? t : undefined)
-  const apns = valid(device.apns)
-  const voip = valid(device.voip)
-  if (!apns && !voip) throw new Error('No valid token')
-  const rest = list.filter((d) => !(apns && d.apns === apns) && !(voip && d.voip === voip))
-  const old = list.find((d) => (apns && d.apns === apns) || (voip && d.voip === voip))
-  natives = [...rest, { apns: apns ?? old?.apns, voip: voip ?? old?.voip, updatedAt: Date.now() }].slice(-5)
-  saveNatives()
-}
-
 // His own switches (the app's Settings › Notifications), kept on disk. Both on unless he turns
 // them off. Notifications off: nothing is pushed to any device. Rings off: the bridge never rings;
 // what would have rung goes out as a notification instead (if those are on). `always` (the Settings
@@ -84,24 +51,29 @@ export function setNotifyPrefs(next: Partial<NotifyPrefs>): NotifyPrefs {
   return notifyPrefs()
 }
 
+/** Some phone can be rung: an iPhone with a way to reach it (services/iphones.ts), or an Android phone with its line open (services/ring_line.ts). */
+const canRing = () => canRingIphones() || canRingPhones()
+/** Some device gets notifications now. */
+function canNotify() {
+  load()
+  return canNotifyIphones() || canRingPhones() || subs.length > 0
+}
 export function nativeStatus() {
-  const list = loadNatives()
-  return { configured: apnsConfigured(), devices: list.length, canRing: canRing() }
+  return { configured: iphoneWay() !== null, devices: iphoneCount(), canRing: canRing() }
 }
-/** An iPhone registered for calls, or an Android phone with its line open (services/ring_line.ts). */
-const canRing = () => loadNatives().some((d) => d.voip) || canRingPhones()
 
-async function notifyNative(payload: { title: string; body: string; tag?: string; url?: string }) {
-  let sent = 0
-  for (const d of loadNatives()) {
-    if (!d.apns) continue
-    const r = await sendApns(d.apns, { aps: { 'alert': { title: payload.title, body: payload.body }, 'sound': 'default', 'thread-id': 'voice' }, url: payload.url ?? '/' }, 'alert')
-    if (r.ok) sent++
-    else if (r.status === 410 || r.reason === 'BadDeviceToken' || r.reason === 'Unregistered') d.apns = undefined
-  }
-  saveNatives()
-  return sent
+/** What "call me when it's done" can be right now, with the person's switches and phones: never promise more than that. */
+export type CallBack = 'call' | 'notify' | 'app'
+export function callBackPromise(): CallBack {
+  if (prefs.rings && canRing()) return 'call'
+  return prefs.notifications && canNotify() ? 'notify' : 'app'
 }
+
+/** A reminder goes out whatever the switches say, so only the phones decide. Null when one can be reached. */
+export const reachNote = () =>
+  canRing() || canNotify()
+    ? null
+    : 'This computer cannot ring or notify a phone right now. On an iPhone with iOS 26 the reminder still rings as an alarm if the Underboss app is opened before then. Say so in a few words; do not promise a ring.'
 
 /** Ring the phone: a VoIP push that shows the iOS incoming-call screen (CallKit), and every Android phone on its own line. */
 export async function ring(text: string, from: string | null, opts: { always?: boolean } = {}) {
@@ -110,16 +82,9 @@ export async function ring(text: string, from: string | null, opts: { always?: b
     await notify({ title: pretty(from), body: text.slice(0, 240), tag: `ring-${Date.now()}`, url: '/?from=push' }).catch(() => 0)
     return 0
   }
-  let sent = 0
-  for (const d of loadNatives()) {
-    if (!d.voip) continue
-    const r = await sendApns(d.voip, { callId: crypto.randomUUID(), from: pretty(from), text: text.slice(0, 1500) }, 'voip')
-    if (r.ok) sent++
-    else if (r.status === 410 || r.reason === 'BadDeviceToken' || r.reason === 'Unregistered') d.voip = undefined
-  }
-  saveNatives()
-  sent += ringPhones(pretty(from), text)
-  logger.info({ sent }, 'push: rang the phone')
+  const sent = (await ringIphones(pretty(from), text)) + ringPhones(pretty(from), text)
+  if (sent) logger.info({ sent }, 'push: rang the phone')
+  else logger.warn({ iphones: iphoneCount(), way: iphoneWay() }, 'push: no phone could be rung')
   return sent
 }
 
@@ -149,7 +114,9 @@ function setCallback(until: number) {
   if (!until) held = {}
   saveCallback()
 }
+let armedBy = { by: '', at: 0 }
 export function armCallback(hours = Number(env.get('CALLBACK_HOURS') ?? 8), by = 'live call') {
+  armedBy = { by, at: Date.now() }
   callbackUntil = Date.now() + hours * 3600_000
   saveCallback()
   logger.info({ hours, by }, 'push: call-back armed')
@@ -166,7 +133,13 @@ export const callbackStatus = () => ({
   rings: prefs.rings,
   phone: canRing(),
   held: Object.keys(held),
+  ...SAY[callBackPromise()],
 })
+const SAY: Record<CallBack, { say?: string }> = {
+  call: {},
+  notify: { say: 'No call will come (call-backs are off, or no phone here can ring). Promise a notification instead, not a call.' },
+  app: { say: 'Neither a call nor a notification will come (switched off, or no phone here can get one yet). Promise neither: say the answer will be in Chat.' },
+}
 // Rings off: a "call me later" falls back to the usual notifications.
 export const callbackArmed = () => prefs.rings && Date.now() < callbackUntil && canRing()
 
@@ -229,6 +202,14 @@ async function checkHeld(fresh?: string) {
   }
 }
 setInterval(() => checkHeld().catch(() => {}), 30_000).unref()
+
+/**
+ * "Sure, I'll ring you when it's done": the helper's own reply seconds after it set the call-back isn't the news he is
+ * waiting for. Rung as such, it used up the one call (found 2026-12-13, testing a member's copy). A longer job done in
+ * the same request still rings, and so does anything from a session.
+ */
+export const confirmsArming = (e: { origin?: string; target: string | null; state?: string }, armed = armedBy, now = Date.now()) =>
+  armed.by === 'coordinator' && now - armed.at < 15_000 && e.origin !== 'peer' && !e.target && ['answer', 'question'].includes(e.state ?? 'answer')
 
 /** A result for him while a call-back is armed: ring now, or hold it until the session is finished. */
 export function considerCallback(text: string, target: string | null, state: string | undefined) {
@@ -353,7 +334,7 @@ export async function notify(payload: { title: string; body: string; tag?: strin
     return 0
   }
   load()
-  let sent = (await notifyNative(payload).catch(() => 0)) + notifyPhones(payload.title, payload.body)
+  let sent = (await notifyIphones(payload).catch(() => 0)) + notifyPhones(payload.title, payload.body)
   if (!subs.length) return sent
   await Promise.all(
     subs.map(async (sub) => {
@@ -415,7 +396,7 @@ function deliver(e: Update, priority: NonNullable<ReturnType<typeof classify>>) 
   // looking at it). The event is marked, so the app doesn't start a call of its own too.
   // "Sent to X" / "started" are just the coordinator confirming the hand-off he made right before
   // hanging up: keep waiting for the real result (done, answer, question, blocked, error).
-  if (armed && !coordinator.inCall) {
+  if (armed && !coordinator.inCall && !confirmsArming(e)) {
     ;(e as Update & { ringing?: boolean }).ringing = true
     return why(considerCallback(e.text, e.target, e.state))
   }
