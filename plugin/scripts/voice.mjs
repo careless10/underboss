@@ -518,6 +518,12 @@ async function waitFor(check, seconds) {
   return false
 }
 
+/** A first start can take minutes on a busy computer (a tester's Mac, 2026-12-13: an error at 90 s, up by itself a minute later). */
+async function slowStart() {
+  say('Still starting. The first time can take a few minutes; nothing to do…')
+  return waitFor(() => healthy(`${localUrl()}/healthz`), 150)
+}
+
 async function start() {
   const c = readConfig()
   if (!c) fail('Underboss is not installed yet: run the setup first.')
@@ -530,8 +536,8 @@ async function start() {
     say('Starting Underboss in the background (it also starts when you log in)…')
     if (!run(NODE, [path.join(BRIDGE, 'bin', 'install-service.mjs')])) fail('Starting the background service failed.')
   }
-  if (!(await waitFor(() => healthy(`${localUrl()}/healthz`), 90)) && !(await healByUpdating())) {
-    fail(`Underboss didn't answer within 90 s. Its log: ${serviceLog(c.label)}`)
+  if (!(await waitFor(() => healthy(`${localUrl()}/healthz`), 90)) && !(await healByUpdating()) && !(await slowStart())) {
+    fail(`Underboss didn't answer within 4 minutes. Its log: ${serviceLog(c.label)}`)
   }
   ok(`Underboss is running on this computer (${localUrl()})`)
   const origin = envValue('PUBLIC_ORIGIN')
@@ -722,8 +728,8 @@ async function install({ updating = false } = {}) {
     say('Restarting Underboss with the new code…')
     if (WIN) (await winService()).start(config.label)
     else spawnSync('launchctl', ['kickstart', '-k', `gui/${process.getuid()}/${config.label}`], { stdio: 'ignore' })
-    if ((await waitFor(() => healthy(`${localUrl()}/healthz`), 90)) || (await healByUpdating())) ok('Underboss is running')
-    else fail(`Underboss didn't come back within 90 s. Its log: ${serviceLog(config.label)}`)
+    if ((await waitFor(() => healthy(`${localUrl()}/healthz`), 90)) || (await healByUpdating()) || (await slowStart())) ok('Underboss is running')
+    else fail(`Underboss didn't come back within 4 minutes. Its log: ${serviceLog(config.label)}`)
   } else if (stoppedForUpdate) (await winService()).start(config.label)
   // A running page would serve the old code: restart it. A first install (or one not connected
   // yet) opens it for the next steps; an update just brings the status page back.

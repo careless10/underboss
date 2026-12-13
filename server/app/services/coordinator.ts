@@ -472,6 +472,11 @@ class Coordinator {
     // tools/hidden-guard.mjs names the person in its refusal.
     if (userName() !== OWNER) childEnv.VOICE_USER_NAME = userName()
 
+    // A command of its own that hangs (a window waiting on the computer, a session list that doesn't answer) held the
+    // reply for Claude Code's usual 2 minutes, in silence (2026-12-13, a tester's third question). After this it goes on
+    // in the background and the person gets an answer; the result follows when there is one.
+    childEnv.BASH_DEFAULT_TIMEOUT_MS ??= '30000'
+
     const proc = spawn(env.get('CLAUDE_BIN') || 'claude', this.#args(), {
       cwd,
       env: childEnv,
