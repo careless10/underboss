@@ -235,7 +235,7 @@ const NOT_HEARING_MS = Number(process.env.LIVEG_NOT_HEARING_MS ?? 8000)
 /** Approving blocked requests by voice: kept here (not LIVE_G_VOICE.md) so it ships with the tools. */
 /** Reminders by voice (services/reminders.ts), with the time now so he can say "tomorrow at 5". */
 const reminderNote = () =>
-  `\n\nReminders and alarms: when he asks to be reminded or woken at a time ("remind me at 5 to call Ali", "remind me in 20 minutes", "ذكرني بكرة الساعة ٨", "صحني الساعة ٦"), don't use ask_claude and don't ask him to confirm: call set_reminder straight away, then say in a few words that it's set and for when (no question). It is now ${localNow()}, his local time. "At 5" means the soonest 5 o'clock from now. To hear or cancel his reminders, call list_reminders, then cancel_reminder with its number. On his iPhone it rings as an alarm, even on silent, with Stop and Snooze.`
+  `\n\nReminders and alarms: when he asks to be reminded or woken at a time ("remind me at 5 to call Ali", "remind me in 20 minutes", "ذكرني بكرة الساعة ٨", "صحني الساعة ٦"), don't use ask_claude and don't ask him to confirm: call set_reminder straight away, then say in a few words that it's set and for when (no question). It is now ${localNow()}, his local time. "At 5" means the soonest 5 o'clock from now. To hear or cancel his reminders, call list_reminders, then cancel_reminder with its number. On an iPhone with iOS 26 it rings as an alarm, even on silent, with Stop and Snooze; on any other phone the computer calls him at that time.`
 
 /** The reminder tools (only offered when remindersEnabled()). */
 const reminderTools = [
@@ -433,7 +433,7 @@ class Conversation {
           return
         }
         if (answered && e.target) this.#answeredAt.set(e.target, Date.now())
-        this.#deliver({ kind: 'update', text: `Update from ${e.target ?? 'a session'}: ${e.text}`, from: e.target ?? undefined, final: e.state === 'done', state: e.state, turnIds: [e.id] })
+        this.#deliver({ kind: 'update', text: e.target ? `Update from ${e.target}: ${e.text}` : e.text, from: e.target ?? undefined, final: e.state === 'done', state: e.state, turnIds: [e.id] })
       }
     } else if (e.type === 'turn.failed') {
       const call = this.calls.get(e.id)
@@ -864,7 +864,7 @@ export class Relay {
                   {
                     name: 'end_call',
                     description:
-                      'End the call: call_back true when he asks to be called back later, false for a plain goodbye. Call it before speaking, then say what the result asks. His requests keep running.',
+                      'End the call: call_back true when he asks to be called back later, false for a plain goodbye to you. Not for a goodbye he wants passed on ("tell my father goodbye" is a request for ask_claude), says to someone beside him, or only talks about. Call it before speaking, then say what the result asks. His requests keep running.',
                     parameters: {
                       type: 'OBJECT',
                       properties: {

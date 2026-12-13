@@ -423,7 +423,7 @@ export async function permissionRules(cwds: string[]) {
   const files: Array<[string, string]> = [['All projects', SETTINGS()]]
   for (const cwd of [...new Set(cwds)]) {
     files.push([`${path.basename(cwd)} (shared)`, path.join(cwd, '.claude', 'settings.json')])
-    files.push([`${path.basename(cwd)} (this Mac)`, path.join(cwd, '.claude', 'settings.local.json')])
+    files.push([`${path.basename(cwd)} (this computer)`, path.join(cwd, '.claude', 'settings.local.json')])
   }
   const texts = await Promise.all(files.map(([, file]) => readWithin(file, 3000)))
   const out = files.flatMap(([name, file], i) => scope(name, file, texts[i]))

@@ -9,7 +9,8 @@ import { projectRoot } from '#services/paths'
 import coordinator from '#services/coordinator'
 import { listSessions } from '#services/sessions'
 import { apnsConfigured, sendApns } from '#services/apns'
-import { handsFreeActive, presenceMode, setVisible } from '#services/presence'
+import { handsFreeActive, presenceMode, setVisible, voiceLeaving, whileLeaving } from '#services/presence'
+import { spokenStatus } from '#services/spoken'
 import { canRingPhones, notifyPhones, ringPhones } from '#services/ring_line'
 import { classify } from '#services/queue'
 
@@ -385,18 +386,37 @@ hub.on('event', (e: HubEvent) => {
     return
   }
   if (e.type !== 'turn.completed' || !e.text) return
-  const armed = callbackArmed()
-  const why = (decision: string) =>
-    logger.info({ decision, state: e.state, target: e.target, armed, seq: e.seq }, 'push: update decision')
   // Fake real-time (hands-free) is running on the phone: it says the update itself, like the voice
   // on a call. A call-back stays armed and rings once he has stopped it.
-  if (handsFreeActive()) return why('skip: Fake real-time is on, it says it')
+  const now = () => whileLeaving({ active: handsFreeActive(), leaving: voiceLeaving(), spoken: spokenStatus(e.id) !== null })
+  const skip = () => decided(e, 'skip: Fake real-time is on, it says it')
+  if (!handsFreeActive()) return deliver(e, priority)
+  if (now() !== 'wait') return skip()
+  // He has just said goodbye or "call me back" (2026-12-13): the phone stops in a few seconds and won't read this out.
+  decided(e, 'wait: Voice is closing, decided once it has')
+  const t = setInterval(() => {
+    const next = now()
+    if (next === 'wait') return
+    clearInterval(t)
+    if (next === 'phone') skip()
+    else deliver(e, priority)
+  }, 500)
+})
+
+type Update = Extract<HubEvent, { type: 'turn.completed' }>
+const decided = (e: Update, decision: string) =>
+  logger.info({ decision, state: e.state, target: e.target, armed: callbackArmed(), seq: e.seq }, 'push: update decision')
+
+/** An update nobody is saying to him right now: ring (a call-back), notify, or leave it in the app's list. */
+function deliver(e: Update, priority: NonNullable<ReturnType<typeof classify>>) {
+  const armed = callbackArmed()
+  const why = (decision: string) => decided(e, decision)
   // He asked to be called back: ring even with the app open on his screen (he may not be
   // looking at it). The event is marked, so the app doesn't start a call of its own too.
   // "Sent to X" / "started" are just the coordinator confirming the hand-off he made right before
   // hanging up: keep waiting for the real result (done, answer, question, blocked, error).
   if (armed && !coordinator.inCall) {
-    ;(e as HubEvent & { ringing?: boolean }).ringing = true
+    ;(e as Update & { ringing?: boolean }).ringing = true
     return why(considerCallback(e.text, e.target, e.state))
   }
   if (presenceMode() === 'phone') return why('skip: app on screen, it is in the list there')
@@ -429,4 +449,4 @@ hub.on('event', (e: HubEvent) => {
   }
   notify(payload).catch(() => {})
   if (e.state === 'blocked' || e.state === 'question') remind(payload)
-})
+}

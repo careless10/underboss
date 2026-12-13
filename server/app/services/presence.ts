@@ -32,6 +32,23 @@ export function setHandsFree(on: boolean, now = Date.now(), acts?: boolean) {
   else if (acts !== undefined) handsFreeActs = acts
 }
 export const handsFreeActive = (now = Date.now()) => now - handsFreeAt < HANDS_FREE_MS
+/**
+ * His last words ended the Voice conversation (services/ending.ts): the phone is saying goodbye and about to stop, so it
+ * won't read out an answer that comes now. He may still talk on (the next turn clears this), or the phone may never say
+ * it stopped: after LEAVING_MS it counts as running again.
+ */
+const LEAVING_MS = 30_000
+let leavingAt = 0
+export function setVoiceLeaving(leaving: boolean, now = Date.now()) {
+  leavingAt = leaving ? now : 0
+}
+export const voiceLeaving = (now = Date.now()) => now - leavingAt < LEAVING_MS
+/** An update for him while Voice is closing: wait for it to stop, let the phone say it (he talked on), or ring/notify now. */
+export function whileLeaving(s: { active: boolean; leaving: boolean; spoken: boolean }): 'wait' | 'phone' | 'deliver' {
+  if (s.spoken) return 'phone'
+  if (!s.active) return 'deliver'
+  return s.leaving ? 'wait' : 'phone'
+}
 /** Fake real-time runs in an app that opens directions, links and browser steps (older builds would ignore them). */
 export const handsFreeCanAct = (now = Date.now()) => handsFreeActive(now) && handsFreeActs
 /**

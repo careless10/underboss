@@ -1,3 +1,4 @@
+import type { End } from '#services/ending'
 import fs from 'node:fs'
 import path from 'node:path'
 import logger from '@adonisjs/core/services/logger'
@@ -32,6 +33,8 @@ export type QuickLine = {
   /** 'ar' | 'en' on his own bridge; a two-letter code on other people's; '' = unknown. */
   lang: string
   ms: number
+  /** These words end the conversation (services/ending.ts): `quick` is then the farewell, and the phone stops after it. */
+  end?: End
 }
 
 const MODEL = () => env.get('QUICK_LINE_MODEL') || 'gemini-3.5-flash-lite'

@@ -344,7 +344,8 @@ router.post('/local/notify', async ({ request, response }) => {
   if (!isLocal(request)) return response.forbidden({ error: 'Local only' })
   const title = String(request.input('title') ?? 'Underboss').slice(0, 120)
   const body = String(request.input('body') ?? '').slice(0, 500)
-  return { sent: await notify({ title, body, tag: 'blocked' }) }
+  const always = request.input('always') === true // something he must know, also with notifications off (credit running out)
+  return { sent: await notify({ title, body, tag: always ? 'must-know' : 'blocked' }, { always }) }
 })
 
 // Permission prompts answered from the Voice app (bin/permission-hook.mjs, a PermissionRequest
@@ -451,6 +452,28 @@ router.post('/local/whatsapp/chats', async ({ request, response }) => {
   if (!whatsapp.available || !onThisComputer(request) || !sameToken(request.header('x-whatsapp-token'), whatsapp.token)) return response.forbidden({ error: 'Local only' })
   const args = request.input('args')
   return whatsapp.session(String(request.input('op') ?? ''), args && typeof args === 'object' ? args : {}).catch((e) => response.status(409).send({ error: e.message }))
+})
+
+// Free tables at restaurants (services/restaurants.ts; the coordinator's command, `node tools/restaurants.mjs`). It can't book.
+router.post('/local/restaurants', async ({ request, response }) => {
+  if (!isLocal(request)) return response.forbidden({ error: 'Local only' })
+  const { default: restaurants } = await import('#services/restaurants')
+  if (!restaurants.available) return response.notFound({ error: "Restaurant tables aren't available on this computer." })
+  const text = (k: string) => String(request.input(k) ?? '').trim().slice(0, 80)
+  try {
+    switch (request.input('op')) {
+      case 'list':
+        return restaurants.view()
+      case 'check':
+        return await restaurants.check(text('id'), text('day'), text('time'), request.input('people'))
+      case 'open':
+        return restaurants.open(text('id'), text('time'), text('lang'))
+      default:
+        return response.badRequest({ error: 'Unknown op' })
+    }
+  } catch (e) {
+    return response.status(409).send({ error: (e as Error).message })
+  }
 })
 
 // Directions or a web page on his phone (`node tools/phone.mjs maps <place>` | `link <url> [title]`,

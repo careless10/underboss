@@ -1,6 +1,7 @@
 import { spokenWordsRule } from '#services/spoken_words'
 import { OWNER, personalize, userName } from '#services/user_name'
 import { featureNotes } from '#services/features'
+import restaurants, { restaurantNotes } from '#services/restaurants'
 import whatsapp, { draftChoices, whatsappNotes } from '#services/whatsapp'
 import { aboutThem, isOwner, phoneWords, profileStamp, writingRule } from '#services/profile'
 import { CONNECTORS, claudeAccount, connectorSettings, connectorTools, connectorsOn, elsewhere, fresh, freshStatus, keepOwn, lookedAt, mailAndCalendar, namedServers, readStatus } from '#services/connectors'
@@ -148,6 +149,15 @@ export function parseReply(raw: string): {
   return { state, target, text, media, links, choices: choices.length >= 2 ? choices : [], drafts }
 }
 
+/** A compact that has been silent this long isn't coming back. */
+const COMPACT_STUCK_MS = 5 * 60_000
+/**
+ * A command's lifecycle goes queued → started → completed (or cancelled, failed). "queued" was once taken for the end:
+ * the watchdog then didn't know a compact was running and stopped each one that took over 25 s, which tried again five
+ * minutes later (110 restarts on 12 Dec 2026; "your connection to the API dropped").
+ */
+export const lifecycleOver = (state: string) => state === 'completed' || state === 'cancelled' || state === 'failed'
+
 class Coordinator {
   #proc: ChildProcessWithoutNullStreams | null = null
   #status: Status = 'down'
@@ -281,6 +291,17 @@ class Coordinator {
     return this.#active.some((a) => a.origin === 'user' && (this.#turns.get(a.id)?.createdAt ?? 0) > at)
   }
 
+  /** Something it asked for arrived after its reply (services/restaurants.ts): its next turn, told to the person like a session's update. */
+  note(text: string, tries = 40) {
+    if (this.#stopping) return
+    if (this.#proc && this.#status === 'ready' && !this.#recycling) {
+      if (!this.#busy) this.#lastOutputAt = Date.now()
+      clearTimeout(this.#compactTimer)
+      this.#write({ type: 'user', uuid: randomUUID(), message: { role: 'user', content: text } })
+    } else if (tries) setTimeout(() => this.note(text, tries - 1), 1500).unref()
+    else logger.warn('coordinator: a note could not be given')
+  }
+
   /** Its instructions changed (an add-on was turned on or off): start again with the new ones after this reply, and say this to it. */
   refresh(note: string) {
     this.#restartNote = note
@@ -347,7 +368,8 @@ class Coordinator {
       .replaceAll('__LANGUAGE__', writingRule()) +
       (spokenWordsRule() ? `\n\n${personalize(spokenWordsRule())}\n` : '') +
       `\n\n${featureNotes()}\n` +
-      (whatsapp.available ? `\n${whatsappNotes(tool('whatsapp.mjs'))}\n` : '')
+      (whatsapp.available ? `\n${whatsappNotes(tool('whatsapp.mjs'))}\n` : '') +
+      (restaurants.available ? `\n${restaurantNotes(tool('restaurants.mjs'))}\n` : '')
 
     // Only these may run; with --permission-mode dontAsk everything else is denied
     // without a prompt. The coordinator cannot approve anything for other sessions.
@@ -394,6 +416,7 @@ class Coordinator {
       )
 
     if (whatsapp.available) allowed.push(`Bash(node ${tool('whatsapp.mjs')}:*)`)
+    if (restaurants.available) allowed.push(`Bash(node ${tool('restaurants.mjs')}:*)`)
     if (connectors) allowed.push('Bash(date)', 'Bash(date:*)', `Bash(node ${tool('connectors.mjs')}:*)`, ...connectorTools())
 
     const args = [
@@ -652,7 +675,7 @@ class Coordinator {
 
       case 'command_lifecycle':
         if (msg.command_uuid === this.#compactId) {
-          if (msg.state !== 'started') {
+          if (lifecycleOver(msg.state)) {
             this.#compactId = null
             this.#publishContext()
             this.#maybeCompact()
@@ -697,7 +720,13 @@ class Coordinator {
 
   #checkStall() {
     const limit = env.get('COORDINATOR_STALL_MS') ?? 25_000
-    if (!limit || !this.#proc || this.#recycling || this.#compactId || this.#toolUses.size) return
+    if (!limit || !this.#proc || this.#recycling) return
+    // A compact says nothing until it's done (25–40 s is normal, more with a long conversation).
+    if (this.#compactId) {
+      if (Date.now() - this.#lastOutputAt > COMPACT_STUCK_MS) this.#recycle('compact stuck')
+      return
+    }
+    if (this.#toolUses.size) return
     if (this.#busy && Date.now() - this.#lastOutputAt > limit) this.#recycle('stalled')
   }
 
@@ -791,7 +820,7 @@ class Coordinator {
           label: origin === 'peer' ? 'A session sent an update' : 'Folding in your next request',
         })
       }
-    } else if (state === 'completed' || state === 'cancelled' || state === 'failed') {
+    } else if (lifecycleOver(state)) {
       // 'cancelled' is what an interrupt produces (verified); 'failed' is handled the same.
       this.#active = this.#active.filter((a) => a.id !== id)
       // A user turn that ends without any result naming it still needs an answer.
@@ -829,7 +858,9 @@ class Coordinator {
             ? 'Reviving a session'
             : cmd.includes('codex-')
               ? 'Contacting Codex'
-              : 'Running a helper'
+              : cmd.includes('restaurants.mjs check')
+                ? 'Looking for a table'
+                : 'Running a helper'
         return hub.publish({ type: 'activity', id: turnId, label })
       }
     }

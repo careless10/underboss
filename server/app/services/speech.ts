@@ -5,7 +5,7 @@ import path from 'node:path'
 import env from '#start/env'
 import { noteBalanceHeader, openaiUpstream, requestHeaders } from '#services/relay'
 import { applyReplacements, loadVocabulary } from '#services/vocabulary'
-import { isOwner, listeningLanguages, speakerNote, speaks, voiceStyle } from '#services/profile'
+import { type NoCredit, isOwner, listeningLanguages, speakerNote, speaks, voiceStyle } from '#services/profile'
 import { secret } from '#services/secrets'
 
 /**
@@ -51,10 +51,19 @@ const HALLUCINATIONS = [
 export class SpeechError extends Error {
   constructor(
     message: string,
-    readonly status = 502
+    readonly status = 502,
+    /** Out of credit is the reason, and whose: the app then says so instead of "say it again". */
+    readonly noCredit?: NoCredit
   ) {
     super(message)
   }
+}
+
+/** Is credit the reason an OpenAI request failed, and whose? The relay's own codes, or OpenAI's with the bridge's own key. A rate limit isn't. */
+export function creditOf(status: number, error: { code?: unknown; type?: unknown } | undefined): NoCredit | undefined {
+  const codes = [error?.code, error?.type].map(String)
+  if (status === 402 && codes.includes('out_of_balance')) return 'own'
+  return codes.some((c) => /^(upstream_credit|insufficient_quota|credit_balance_exhausted|billing_hard_limit_reached)$/.test(c)) ? 'service' : undefined
 }
 
 let cachedKey: string | null = null
@@ -127,13 +136,18 @@ export async function transcribe(
         signal: AbortSignal.timeout(25_000),
       })
       if (res.status < 500 || attempt >= 1) break
+      const why = creditOf(res.status, ((await res.clone().json().catch(() => null)) as any)?.error)
+      if (why) break // asking again wouldn't help
     } catch (error) {
       if (attempt >= 1) throw error
     }
     await new Promise((r) => setTimeout(r, 500))
   }
   if (up.viaRelay) noteBalanceHeader(res.headers)
-  if (!res.ok) throw new SpeechError(`Transcription failed (${res.status}): ${await errorText(res)}`)
+  if (!res.ok) {
+    const noCredit = creditOf(res.status, ((await res.clone().json().catch(() => null)) as any)?.error)
+    throw new SpeechError(`Transcription failed (${res.status}): ${await errorText(res)}`, noCredit ? 424 : 500, noCredit) // not 502: Cloudflare puts its own page in place of that, and the app then says the computer is off
+  }
   const data = (await res.json()) as { text?: string }
   const raw = (data.text ?? '').trim()
   return cleanTranscript(raw, prompt)

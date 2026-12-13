@@ -9,12 +9,16 @@ import {
   recentContext,
   type QuickLine,
 } from '#services/quick_line'
+import { callBackPromise, endedNote, endingOf, endingsEnabled, ENDING_WAIT_MS, lineOrFarewell, mightEnd } from '#services/ending'
+import { armCallback } from '#services/push'
+import { setVoiceLeaving } from '#services/presence'
 import fs from 'node:fs/promises'
 import type { HttpContext } from '@adonisjs/core/http'
 import logger from '@adonisjs/core/services/logger'
 import env from '#start/env'
 import coordinator, { isTurnId } from '#services/coordinator'
 import { cleanTranscript, transcribe, transcriptionPrompt, SpeechError } from '#services/speech'
+import { noCreditWords } from '#services/profile'
 import { sessionVocabulary } from '#services/sessions'
 import { directSession } from '#services/liveg'
 import { attachedLines, findAttachment } from '#services/attachments'
@@ -41,6 +45,9 @@ import {
 
 /** Marks a Fake real-time turn whose answer is read later (VOICE_COORDINATOR.md says what to do with it). */
 export const READ_LATER = '[Fake real-time, read later]'
+
+/** Shown under a voice note that couldn't be written down (the reason itself is in the log). */
+const NOT_HEARD = "Couldn't turn this into words just now. Try again in a minute."
 
 // Voice uploads being transcribed, so a retried upload doesn't transcribe twice.
 // A Fake real-time piece or last recording (16 kHz WAV), with the live session names as spelling hints;
@@ -111,10 +118,12 @@ function sendQuickLine(
   id: string,
   job: Promise<VoicedLine | null>,
   current: string,
-  early = false
+  early = false,
+  wanted = true // false: quick lines are off, only a goodbye was looked for
 ) {
   const t0 = Date.now()
   void job.then((q) => {
+    if (!q && !wanted) return
     logger.info(
       {
         turn: id.slice(0, 8),
@@ -127,6 +136,7 @@ function sendQuickLine(
         heard: q?.heard || undefined, // his words it took for a session's name
         focus: q?.focus || undefined, // the session in focus it was given
         quick: q?.quick,
+        end: q?.end, // his words ended the conversation: the line is the farewell (services/ending.ts)
         // fast quick replies (quick_fast.ts): whose voice it got (draft, pause, final), kept from before, how long it waited
         voice: q?.audio ? q.voiceFrom : q?.voiceFrom ? 'none' : undefined,
         cached: q?.cached,
@@ -144,6 +154,7 @@ function sendQuickLine(
           lang: q.lang,
           ms: q.ms,
           ...(q.audio ? { audio: q.audio } : {}), // its voice, made here (the phone plays it instead of asking)
+          ...(q.end ? { end: q.end } : {}), // the phone says it and stops
         },
         { replay: false }
       )
@@ -245,6 +256,7 @@ export default class TurnsController {
     let text: string
     let source: 'voice' | 'text'
     let saidLine: string | null = null // the quick line, if it came in time for the coordinator
+    let ended: QuickLine | null = null // the farewell, when his words ended the conversation
     const note = audio ? noteLook(request.input('note'), request.input('wave')) : null
     const kept = note ? keptNote(id) : null
     // Sent before the bridge last restarted (so it isn't among the turns above): the phone only missed the answer.
@@ -268,6 +280,8 @@ export default class TurnsController {
       // The quick-reply trial (app setting; services/quick_line.ts): Flash-Lite on the same recording, next to the usual transcription.
       let quickJob: Promise<QuickLine | null> | null = null
       const wantQuick = request.input('quick') === '1' && quickLineAvailable()
+      // The app can stop on a goodbye or "call me back" (from 2026-12-13; services/ending.ts).
+      const wantEnds = request.input('ends') === '1' && endingsEnabled()
       try {
         if (!job && kept) job = Promise.resolve({ text: kept.text, empty: false }) // its words are already written
         if (!job && !audio) {
@@ -346,33 +360,52 @@ export default class TurnsController {
         text = result.text
         if (result.quick !== undefined) {
           // Gemini's turn: the line came with his words (said once, even if the upload is retried)
-          const q = result.quick
-          if (wantQuick && q?.quick && !result.published) {
+          const bye =
+            wantEnds && !result.published
+              ? await endingOf(result.text, recentContext(directSession()).lines)
+              : null
+          const q: QuickLine | null = bye
+            ? { transcript: result.text, named: '', quick: bye.line, lang: bye.lang, ms: bye.ms, end: bye.end }
+            : wantQuick
+              ? result.quick
+              : null
+          if (q?.quick && !result.published) {
             result.published = true
             hub.publish(
-              { type: 'turn.quick', id, text: q.quick, lang: q.lang, ms: q.ms },
+              { type: 'turn.quick', id, text: q.quick, lang: q.lang, ms: q.ms, ...(q.end ? { end: q.end } : {}) },
               { replay: false }
             )
           }
-          if (wantQuick && q?.quick) saidLine = q.quick
-        } else if (wantQuick && !result.published) {
+          if (q?.end) ended = q
+          else if (q?.quick) saidLine = q.quick
+        } else if ((wantQuick || (wantEnds && mightEnd(result.text))) && !result.published) {
           // OpenAI's turn: the line is written by an OpenAI text model from the transcript (quickLineFromText), once
           result.published = true
           const words = result.text
+          const line = () =>
+            wantQuick
+              ? sessionVocabulary().then((vocab) =>
+                  quickLineFromText(words, vocab, recentContext(directSession()))
+                )
+              : Promise.resolve(null)
           const final =
             result.pick ??
-            sessionVocabulary().then((vocab) =>
-              quickLineFromText(words, vocab, recentContext(directSession()))
-            )
+            (wantEnds
+              ? lineOrFarewell(words, line(), recentContext(directSession()).lines)
+              : line())
           // Fast quick replies: a voiced draft that says the same may go instead, and the voice comes with it.
           const chosen = result.fast ? result.fast(final) : null
           quickJob = chosen ? chosen.line : final
-          sendQuickLine(id, chosen ? chosen.voiced : final, result.text, Boolean(result.pick)) // to the phone as soon as it's ready
+          sendQuickLine(id, chosen ? chosen.voiced : final, result.text, Boolean(result.pick), wantQuick) // to the phone as soon as it's ready
           const q = await Promise.race([
             quickJob,
-            new Promise<null>((r) => setTimeout(() => r(null), QUICK_WAIT_MS)),
+            new Promise<null>((r) =>
+              // words that may end it: the helper must know, so its turn waits for that answer
+              setTimeout(() => r(null), wantEnds && mightEnd(words) ? ENDING_WAIT_MS : QUICK_WAIT_MS)
+            ),
           ])
-          if (q?.quick && q.transcript) saidLine = q.quick
+          if (q?.end) ended = q
+          else if (q?.quick && q.transcript) saidLine = q.quick
         }
       } catch (error) {
         inflight.delete(key) // a resend of this turn tries again (a failure isn't kept for 60 s)
@@ -385,12 +418,15 @@ export default class TurnsController {
             .status(error.status)
             .send({ error: error.message, missing: error.missing })
         }
-        const status = error instanceof SpeechError ? error.status : 502
+        const status = error instanceof SpeechError ? error.status : 500
         logger.error({ err: error }, 'transcription failed')
-        return response.status(status).send({ error: (error as Error).message })
+        // Out of credit: the app says that aloud (`say`) instead of asking for the words again; Chat shows `error`.
+        if (error instanceof SpeechError && error.noCredit)
+          return response.status(status).send({ ...noCreditWords(error.noCredit), why: 'no_credit' })
+        return response.status(status).send({ error: NOT_HEARD })
       } finally {
         if (audio?.tmpPath) await fs.rm(audio.tmpPath, { force: true }).catch(() => {})
-        setTimeout(() => inflight.delete(key), 60_000)
+        setTimeout(() => inflight.delete(key), 60_000).unref()
       }
     } else {
       source = 'text'
@@ -419,6 +455,12 @@ export default class TurnsController {
     const shown = text
     if (source === 'voice' && request.input('background') === '1') text = `${READ_LATER} ${text}`
     if (saidLine) text = `${text}\n${alreadySaid(saidLine)}`
+    if (source === 'voice' && !note) setVoiceLeaving(Boolean(ended?.end)) // he talks on: an answer is read out by the phone again
+    if (ended?.end) {
+      // "Call me back": set now; it rings only once Voice has stopped (push.ts), so talking on costs nothing.
+      if (ended.end === 'call_back' && callBackPromise() === 'call') armCallback(undefined, 'voice mode')
+      text = `${text}\n${endedNote({ end: ended.end, line: ended.quick }, callBackPromise())}`
+    }
 
     try {
       const { turn, duplicate } = coordinator.submit(id, text, source, shown, note ? { note } : undefined)

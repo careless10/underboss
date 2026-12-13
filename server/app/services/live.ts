@@ -409,7 +409,7 @@ class LiveManager {
         return
       }
       if (e.origin === 'peer' && e.text) {
-        const update = `Update from ${e.target ?? 'a session'}: ${e.text}`
+        const update = e.target ? `Update from ${e.target}: ${e.text}` : e.text
         if (this.current?.usable) this.current.speak(null, update)
         else if (Date.now() - this.#lastActivity < CONTINUE_WINDOW_MS) this.queue(update)
       }

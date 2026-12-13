@@ -68,6 +68,10 @@ export default await Env.create(new URL('../', import.meta.url), {
   // it, as before); QUICK_DRAFT=off keeps the voice made at his pause and the kept copies, without drafting while he talks.
   QUICK_FAST: Env.schema.enum.optional(['on', 'off'] as const),
   QUICK_DRAFT: Env.schema.enum.optional(['on', 'off'] as const),
+  // "مع السلامة" / "call me back" end a Voice conversation (services/ending.ts): 'off' = only a tap, quiet or the call screen ends it.
+  VOICE_ENDINGS: Env.schema.enum.optional(['on', 'off'] as const),
+  ENDING_MODEL: Env.schema.string.optional(),
+  ENDING_EFFORT: Env.schema.string.optional(),
   // Fake real-time transcription: Gemini's quick-line call (default) or OpenAI ('openai'); services/quick_line.ts.
   HANDSFREE_STT: Env.schema.enum.optional(['gemini', 'openai'] as const),
   OPENAI_TTS_VOICE: Env.schema.string.optional(),
@@ -134,6 +138,8 @@ export default await Env.create(new URL('../', import.meta.url), {
   VOICE_USER_NAME: Env.schema.string.optional(),
   // The WhatsApp add-on (services/whatsapp.ts), other people's copies only: 'off' hides it. And its session's model.
   WHATSAPP_ADDON: Env.schema.string.optional(),
+  // Free tables at restaurants in Kuwait (services/restaurants.ts): 'off' hides it.
+  RESTAURANTS: Env.schema.enum.optional(['on', 'off'] as const),
   WHATSAPP_MODEL: Env.schema.string.optional(),
   // The app this bridge pairs with: voicedev on the Voice Dev test bridge (the web sign-in page's link).
   APP_SCHEME: Env.schema.string.optional(),

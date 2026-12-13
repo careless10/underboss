@@ -185,6 +185,41 @@ const SAYS: Record<string, { hello: string[]; again: string }> = {
   ur: { hello: ['السلام علیکم، میں کیسے مدد کروں؟', 'جی، بتائیے۔'], again: 'ٹھیک سے سنائی نہیں دیا۔ دوبارہ کہیں گے؟' },
 }
 const GULF = ['KW', 'SA', 'AE', 'QA', 'BH', 'OM']
+/** Which of these a language uses. */
+const wordsFor = (code: string) => {
+  const b = base(code)
+  return b === 'ar' ? (GULF.includes(region(code)) ? 'gulf' : region(code) === 'EG' ? 'eg' : 'ar') : b
+}
+
+/**
+ * Why he can't be heard when it isn't his words: [our service is out of credit, their own credit is]. "Say it again" would
+ * be wrong then (Menawer, 2026-12-13: Voice asked him to repeat himself for an hour while OpenAI's credit was empty).
+ */
+const CANT_HEAR: Record<string, [string, string]> = {
+  en: ["My voice service isn't working right now. It's on our side, nothing you did. You can still type to me in Chat.", "Your voice credit has run out, so I can't hear you. You can still type to me in Chat."],
+  gulf: ['خدمة الصوت عندنا واقفة الحين، مو منك. تقدر تكتب لي في الدردشة.', 'رصيد الصوت خلص، فما أقدر أسمعك. تقدر تكتب لي في الدردشة.'],
+  ar: ['خدمة الصوت عندنا متوقفة حالياً، المشكلة ليست منك. يمكنك أن تكتب لي في الدردشة.', 'انتهى رصيد الصوت، فلا أستطيع سماعك. يمكنك أن تكتب لي في الدردشة.'],
+  eg: ['خدمة الصوت عندنا واقفة دلوقتي، المشكلة مش منك. ممكن تكتب لي في الشات.', 'رصيد الصوت خلص، فمش قادر أسمعك. ممكن تكتب لي في الشات.'],
+  fr: ["Mon service vocal ne marche pas pour le moment. Ça vient de chez nous, pas de toi. Tu peux m'écrire dans le Chat.", "Ton crédit vocal est épuisé, je ne peux pas t'entendre. Tu peux m'écrire dans le Chat."],
+  es: ['Mi servicio de voz no funciona ahora mismo. Es cosa nuestra, no tuya. Puedes escribirme en el Chat.', 'Se te ha acabado el crédito de voz y no puedo oírte. Puedes escribirme en el Chat.'],
+  de: ['Mein Sprachdienst funktioniert gerade nicht. Das liegt an uns, nicht an dir. Du kannst mir im Chat schreiben.', 'Dein Sprachguthaben ist aufgebraucht, ich kann dich nicht hören. Du kannst mir im Chat schreiben.'],
+  it: ['Il mio servizio vocale non funziona in questo momento. Dipende da noi, non da te. Puoi scrivermi nella Chat.', 'Il tuo credito vocale è finito e non posso sentirti. Puoi scrivermi nella Chat.'],
+  pt: ['Meu serviço de voz não está funcionando agora. O problema é nosso, não seu. Você pode me escrever no Chat.', 'Seu crédito de voz acabou e não consigo ouvir você. Você pode me escrever no Chat.'],
+  tr: ["Ses hizmetim şu anda çalışmıyor. Sorun bizde, sende değil. Bana Sohbet'ten yazabilirsin.", "Ses kredin bitti, seni duyamıyorum. Bana Sohbet'ten yazabilirsin."],
+  ru: ['Голосовой сервис сейчас не работает. Это у нас, не у тебя. Можешь написать мне в чате.', 'Голосовой баланс закончился, я тебя не слышу. Можешь написать мне в чате.'],
+  hi: ['मेरी आवाज़ सेवा अभी काम नहीं कर रही। समस्या हमारी तरफ़ से है, आपकी नहीं। आप मुझे चैट में लिख सकते हैं।', 'आपका वॉइस क्रेडिट ख़त्म हो गया है, इसलिए मैं आपको सुन नहीं पा रहा। आप मुझे चैट में लिख सकते हैं।'],
+  ur: ['میری آواز کی سروس ابھی کام نہیں کر رہی۔ مسئلہ ہماری طرف سے ہے، آپ کی نہیں۔ آپ مجھے چیٹ میں لکھ سکتے ہیں۔', 'آپ کا وائس کریڈٹ ختم ہو گیا ہے، اس لیے میں آپ کو سن نہیں سکتا۔ آپ مجھے چیٹ میں لکھ سکتے ہیں۔'],
+}
+export type NoCredit = 'service' | 'own'
+/** What the phone says aloud (`say`) and what the app writes (`error`) when credit is the reason. On his own bridge the service's credit is his OpenAI account. */
+export function noCreditWords(whose: NoCredit): { say: string; error: string } {
+  const i = whose === 'service' ? 0 : 1
+  if (isOwner())
+    return whose === 'service'
+      ? { say: 'رصيد OpenAI خلص، فما أقدر أسمعك. زيد الرصيد وأرجع أسمعك بروحي.', error: "OpenAI credit has run out, so Voice can't hear you. Add credit at platform.openai.com, under Settings › Billing." }
+      : { say: CANT_HEAR.gulf[1], error: CANT_HEAR.en[1] }
+  return { say: (CANT_HEAR[wordsFor(languages()[0] ?? 'en-US')] ?? CANT_HEAR.en)[i], error: CANT_HEAR.en[i] }
+}
 
 /** The first hello, before the questions were answered: it asks the first one. */
 export const FIRST_HELLO = "Hi, I'm Underboss. Before we start, can I ask you a few quick questions? First, what should I call you?"
@@ -196,9 +231,7 @@ export const FIRST_HELLO = "Hi, I'm Underboss. Before we start, can I ask you a 
 export function phoneWords(): { key: string; hello: string[]; again: string; languages: string } | null {
   if (isOwner()) return null
   const main = languages()[0] ?? 'en-US'
-  const b = base(main)
-  const r = region(main)
-  const says = SAYS[b === 'ar' ? (GULF.includes(r) ? 'gulf' : r === 'EG' ? 'eg' : 'ar') : b] ?? SAYS.en
+  const says = SAYS[wordsFor(main)] ?? SAYS.en
   return { key: main, hello: needsInterview() ? [FIRST_HELLO] : says.hello, again: says.again, languages: languageNames() }
 }
 

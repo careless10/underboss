@@ -5,7 +5,8 @@
 #
 # 1. Builds the web app and server in .staging/ (a scratch copy, gitignored), so the
 #    running bridge keeps serving from server/build until the swap.
-# 2. Waits until no Live call is open and nothing call-related happened for 20 s.
+# 2. Waits until no Live call is open and nothing call-related happened for 20 s, and until Voice mode is off, the
+#    app isn't on screen and no request is being answered (the bridge's own `quiet`, 3 looks in a row).
 # 3. Swaps the build into server/build (dependencies included) and restarts the
 #    local.voice-bridge LaunchAgent, then checks /healthz.
 #
@@ -54,11 +55,28 @@ recent() {
   [ $(( $(date +%s)000 - t )) -lt 20000 ]
 }
 
+in_use() { # Voice mode, the app on screen, or a request being answered; a bridge that can't say counts as not in use
+  node -e '
+    const fs = require("fs")
+    const look = async () => {
+      const token = fs.readFileSync(process.argv[1] + "/storage/local-token", "utf8").trim()
+      const r = await fetch("http://127.0.0.1:" + process.argv[2] + "/local/status", { headers: { "x-local-token": token }, signal: AbortSignal.timeout(4000) })
+      return r.ok && (await r.json()).quiet === false
+    }
+    ;(async () => {
+      for (let i = 0; i < 3; i++) {
+        if (await look().catch(() => false)) process.exit(0)
+        await new Promise((ok) => setTimeout(ok, 5000))
+      }
+      process.exit(1)
+    })()' "$ROOT" "$PORT"
+}
+
 set +e
 if [ "$1" = "--now" ]; then
   echo "$(date +%T) deploying now (asked for), even if a call is open"
 else
-  while open_call || recent; do sleep 10; done
+  while open_call || recent || in_use; do sleep 10; done
   echo "$(date +%T) no call open: deploying"
 fi
 rsync -a --delete "$STAGE/server/build/" "$ROOT/server/build/"

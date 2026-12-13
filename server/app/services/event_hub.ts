@@ -63,7 +63,8 @@ export type HubEventBody =
   | { type: 'pictures.show'; id: string; from: string | null; media: Array<{ id: string; name: string; kind: 'image' | 'video' }>; index: number }
   | { type: 'turn.failed'; id: string; error: string }
   /** The quick-reply trial's line for his turn (services/quick_line.ts), said by the phone at once; not replayed. */
-  | { type: 'turn.quick'; id: string; text: string; lang: string; ms: number; clip?: string }
+  /** `end`: his words end the conversation (services/ending.ts): the line is the farewell, the phone stops after it. Only to phones that sent `ends`. */
+  | { type: 'turn.quick'; id: string; text: string; lang: string; ms: number; clip?: string; end?: 'goodbye' | 'call_back' }
   /** A reply read aloud to him to the end ('read') or cut off ('cut'); services/spoken.ts. `twice`: cut off a second time, so it counts as heard. */
   | { type: 'turn.spoken'; id: string; status: 'read' | 'cut'; via: 'fake-real-time' | 'tap' | 'real-time'; twice?: boolean }
   // Smart Queue: unread counts changed (docs/smart-queue-plan.md)

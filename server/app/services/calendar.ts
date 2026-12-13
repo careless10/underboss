@@ -151,7 +151,7 @@ export async function listEvents(from: Date, days: number) {
   try {
     accs = await accounts()
   } catch {
-    return { events: [], accounts: [], failed: ['(no Google accounts connected on this Mac)'] }
+    return { events: [], accounts: [], failed: ['(no Google accounts connected on this computer)'] }
   }
   const results = await Promise.allSettled(accs.map((a) => accountEvents(a, from, to)))
   const events: CalEvent[] = []

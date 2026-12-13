@@ -105,7 +105,7 @@ export function attachedLines(list: Attachment[]) {
   return list
     .map(
       (a) =>
-        `[Attached from his iPhone: ${a.kind} "${a.name}", ${sizeLabel(a.size)}, saved on this Mac at ${a.path}]`
+        `[Attached from his phone: ${a.kind} "${a.name}", ${sizeLabel(a.size)}, saved on this computer at ${a.path}]`
     )
     .join('\n')
 }

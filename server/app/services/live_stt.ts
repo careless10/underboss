@@ -8,6 +8,7 @@ import { sessionVocabulary } from '#services/sessions'
 import { loadVocabulary } from '#services/vocabulary'
 import { directSession } from '#services/liveg'
 import { quickLineFromText, recentContext, type QuickLine } from '#services/quick_line'
+import { endingsEnabled, lineOrFarewell } from '#services/ending'
 import {
   draftFits,
   fastQuickEnabled,
@@ -81,7 +82,8 @@ export type Connect = (on: {
 export type Pick = QuickLine | null
 export type Picker = (words: string, vocab: string[]) => Promise<Pick>
 /** `fast`: the phone's voice and dialect when its fast quick replies switch is on (else null: nothing is voiced here). */
-export type TurnOpts = { quick: boolean; fast?: Voicing | null }
+/** `ends`: the phone can stop on a goodbye (services/ending.ts), so the pick also checks for one. */
+export type TurnOpts = { quick: boolean; fast?: Voicing | null; ends?: boolean }
 /** The quick line chosen for the turn, with its voice's link (a draft's, the pause's, or made for it now). */
 export type VoicedLine = QuickLine & {
   audio?: string
@@ -134,6 +136,10 @@ function openaiSocket(on: Parameters<Connect>[0]): UpstreamSocket {
 // The quick line written by OpenAI from his words (pre-recorded clips were removed 2026-12-04; a `clips` key from older apps is ignored).
 export const defaultPicker: Picker = (words, vocab) =>
   quickLineFromText(words, vocab, recentContext(directSession()))
+
+/** The line, or the farewell when the words end the conversation. */
+export type Ender = (words: string, line: Promise<Pick>) => Promise<Pick>
+const defaultEnder: Ender = (words, line) => lineOrFarewell(words, line, recentContext(directSession()).lines)
 
 /** The transcription settings tested on his clips: Arabic and English, his terms and the live session names as keywords. */
 function transcription(vocab: string[]) {
@@ -201,6 +207,7 @@ export class LiveTurn {
   readonly startedAt = Date.now()
   #upstream: UpstreamSocket
   #picker: Picker
+  #ender: Ender
   #vocab: Promise<string[]>
   #pcm = new Int16Array(RATE_IN * 10)
   #length = 0
@@ -243,12 +250,14 @@ export class LiveTurn {
     connect: Connect = openaiSocket,
     picker: Picker = defaultPicker,
     vocab: Promise<string[]> = sessionVocabulary(),
-    prepare: Preparer = prepareLine
+    prepare: Preparer = prepareLine,
+    ender: Ender = defaultEnder
   ) {
     this.id = id
     this.opts = opts
     this.#picker = picker
     this.#prepare = prepare
+    this.#ender = ender
     this.#vocab = vocab.catch(() => [])
     this.#upstream = connect({
       message: (m) => this.#onUpstream(m),
@@ -522,7 +531,7 @@ export class LiveTurn {
   /** In his pause with all the text in: pick on it, unless the last pick was made on these same words. */
   #maybePick() {
     if (
-      !this.opts.quick ||
+      !(this.opts.quick || this.opts.ends) ||
       this.#talking ||
       this.#speech ||
       this.#broken ||
@@ -536,7 +545,9 @@ export class LiveTurn {
     this.#picks++
     const job = this.#vocab.then((vocab) => {
       const words = cleanTranscript(raw, transcriptionPrompt(vocab))
-      return words.empty ? null : this.#picker(words.text, vocab)
+      if (words.empty) return null
+      const line = this.opts.quick ? this.#picker(words.text, vocab) : Promise.resolve(null)
+      return this.opts.ends ? this.#ender(words.text, line) : line
     })
     const pick = { raw, job: job.catch(() => null), at }
     this.#pick = pick
@@ -607,7 +618,7 @@ export class LiveTurn {
       )
         return
       if (this.#voiced.filter((v) => v.from === 'draft').length >= MAX_DRAFT_VOICES) return
-    } else if (this.#voiced.some((v) => draftFits(v.line, line))) return
+    } else if (!line.end && this.#voiced.some((v) => draftFits(v.line, line))) return
     const prep = this.#prepare(line.quick, fast)
     if (prep) this.#voiced.push({ line, prep, from })
   }
@@ -623,6 +634,7 @@ export class LiveTurn {
     const decided = finalJob.then((final) => {
       if (!final?.quick?.trim() || !this.opts.fast) return { final, use: null as Voiced | null }
       const exact = this.#voiced.find((v) => v.line.quick.trim() === final.quick.trim())
+      if (final.end) return { final, use: exact ?? null } // a farewell is never replaced by a draft made before it
       const fits = [...this.#voiced].reverse().find((v) => draftFits(v.line, final))
       return { final, use: exact ?? fits ?? null }
     })
@@ -707,6 +719,8 @@ type PhoneMsg =
       t: 'start'
       id: string
       quick?: boolean
+      /** The app can stop on a goodbye (2026-12-13). */
+      ends?: boolean
       clips?: string | null
       /** Fast quick replies (the app's switch, 2026-12-09): voice the line here, in this voice and dialect. */
       fast?: boolean
@@ -752,7 +766,7 @@ export function phoneStream(
           : null
       current = startLiveTurn(
         m.id,
-        { quick: m.quick === true, fast }, // builds up to 102 also send `clips`: ignored since 2026-12-04
+        { quick: m.quick === true, fast, ends: m.ends === true && endingsEnabled() }, // builds up to 102 also send `clips`: ignored since 2026-12-04
         deps.connect,
         deps.picker,
         deps.vocab?.(),

@@ -206,7 +206,7 @@ const appsText = (apps: string[]) => (apps.length ? apps.join(', ') : 'some apps
 function raise(a: Agent, req: AccessRequest) {
   const apps = appsText(req.apps)
   const attachId = a.kind === 'background' && a.id ? String(a.id) : null
-  const title = `${a.name} wants to use your Mac`
+  const title = `${a.name} wants to use your computer`
   const body = `${apps}${req.reason ? `: ${req.reason}` : ''}`
   const o: Open = {
     askId: null,
@@ -224,7 +224,7 @@ function raise(a: Agent, req: AccessRequest) {
     )
     notify({
       title,
-      body: `${body}. Answer it at the Mac.`,
+      body: `${body}. Answer it at your computer.`,
       tag: `computer-${req.toolUseId}`,
     }).catch(() => {})
     return
@@ -235,8 +235,8 @@ function raise(a: Agent, req: AccessRequest) {
     tool: 'Computer use',
     summary: body,
     detail:
-      `It wants to see and control ${apps} on your Mac.\n\n${req.reason}\n\n` +
-      `Allow is "Allow for this session" at the Mac: it may use ${req.apps.length === 1 ? 'it' : 'them'} until the session ends (up to 24 hours). Deny tells it no.`,
+      `It wants to see and control ${apps} on your computer.\n\n${req.reason}\n\n` +
+      `Allow is "Allow for this session" at the computer: it may use ${req.apps.length === 1 ? 'it' : 'them'} until the session ends (up to 24 hours). Deny tells it no.`,
     waitMs: CARD_MS,
     untimed: true,
     notice: { title, body },
@@ -294,7 +294,7 @@ async function answerIt(toolUseId: string, answer: AskAnswer) {
   seenOnce.add(toolUseId)
   notify({
     title: `Couldn't answer ${o.name}`,
-    body: `Its request to use ${appsText(o.req.apps)} is still open at the Mac${r.why ? ` (${WHY[r.why] ?? r.why})` : ''}.`,
+    body: `Its request to use ${appsText(o.req.apps)} is still open at your computer${r.why ? ` (${WHY[r.why] ?? r.why})` : ''}.`,
     tag: `computer-${toolUseId}`,
   }).catch(() => {})
 }
@@ -313,7 +313,7 @@ function noticeWaiting(a: Agent) {
   )
   notify({
     title: `${a.name} is waiting for you`,
-    body: `It has ${a.waitingFor ? `a ${a.waitingFor}` : 'a prompt'} open at the Mac and can't go on until it's answered there.`,
+    body: `It has ${a.waitingFor ? `a ${a.waitingFor}` : 'a prompt'} open at your computer and can't go on until it's answered there.`,
     tag: `waiting-${key}`,
   }).catch(() => {})
 }

@@ -11,8 +11,10 @@
 import app from '@adonisjs/core/services/app'
 import env from '#start/env'
 import coordinator from '#services/coordinator'
+import { phoneOpen } from '#services/liveg'
 import { startResolvingSecrets } from '#services/secrets'
 import { listSessions } from '#services/sessions'
+import restaurants from '#services/restaurants'
 import whatsapp from '#services/whatsapp'
 import '#services/push' // notifies the installed app about session updates
 import '#services/chat_history' // keeps Chat's last messages on disk for new devices and restarts
@@ -31,7 +33,15 @@ whatsapp.wire({
 })
 if (env.get('COORDINATOR_AUTOSTART') !== false) setTimeout(() => void whatsapp.start().catch(() => {}), 4000).unref()
 
+// Free tables at restaurants (services/restaurants.ts).
+restaurants.wire({
+  spokeAfter: (at) => coordinator.spokeAfter(at),
+  note: (text) => coordinator.note(text),
+  open: (url, title) => Boolean(phoneOpen({ action: 'link', url, title })),
+})
+
 app.terminating(async () => {
+  restaurants.stop()
   whatsapp.stop()
   await coordinator.stop()
 })
