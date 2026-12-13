@@ -81,7 +81,7 @@ const prettyModel = (id: string) => {
 }
 
 /** The session's current permission mode and model: the last ones its transcript recorded (read from the end). */
-function transcriptFile(sessionId: string): string | null {
+export function transcriptFile(sessionId: string): string | null {
   let file = transcriptPaths.get(sessionId)
   if (file === undefined || file === null) {
     file = null

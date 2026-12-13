@@ -7,9 +7,11 @@
 // Uses the official `claude agents --json --all` listing (background sessions, including closed
 // and completed ones). With search words, sessions are ranked by how well their name matches;
 // without, the most recently started come first. Never writes anything.
+// On other people's computers also the chats of the Claude app that aren't running (desktop-chats.mjs).
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import { closedChats, readWoken } from './desktop-chats.mjs'
 
 const args = process.argv.slice(2)
 const li = args.indexOf('--limit')
@@ -57,7 +59,7 @@ function score(name) {
 // Sessions he hid in the Voice app (storage/hidden-sessions.json): listed, flagged, off limits.
 let hidden = []
 try {
-  hidden = JSON.parse(fs.readFileSync(process.env.HIDDEN_FILE || path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'storage', 'hidden-sessions.json'), 'utf8'))
+  hidden = JSON.parse(fs.readFileSync(process.env.HIDDEN_FILE || path.join(import.meta.dirname, '..', 'storage', 'hidden-sessions.json'), 'utf8'))
 } catch {}
 // Claude Code says "busy" while a background command or task runs, even with the session at its prompt. Its transcript
 // tells the two apart: its last turn ended and nothing was written for 4 s = "background" (not working: free to
@@ -113,12 +115,32 @@ const rows = agents
     status: a.status ?? (a.pid ? null : 'closed'),
     ...(a.pid ? { activity: activity(a) } : {}),
     state: a.state ?? null,
-    project: a.cwd ? String(a.cwd).split('/').filter(Boolean).pop() : null,
+    project: a.cwd ? String(a.cwd).split(/[\\/]/).filter(Boolean).pop() : null,
     started: ago(a.startedAt),
     startedAt: a.startedAt ?? 0,
     match: score(String(a.name)),
     ...(hidden.includes(String(a.name)) ? { hidden: true } : {}),
   }))
+
+// The Claude app's chats stop when the app is closed, and Claude's own list drops them. Menawer's own wake script doesn't
+// know them, so only where revive.mjs is used.
+if (process.env.VOICE_USER_NAME) {
+  const { copies, known } = readWoken()
+  for (const c of closedChats({ running: agents.filter((a) => a.sessionId).map((a) => a.sessionId), ignore: copies, known }))
+    if (c.name !== coordinator)
+      rows.push({
+        name: c.name,
+        running: false,
+        status: 'closed',
+        state: null,
+        app: 'Claude app',
+        project: c.folder ? c.folder.split(/[\\/]/).filter(Boolean).pop() : null,
+        started: ago(c.lastUsed),
+        startedAt: c.lastUsed,
+        match: score(c.name),
+        ...(hidden.includes(c.name) ? { hidden: true } : {}),
+      })
+}
 
 // One row per name: prefer the running one, then the newest.
 const byName = new Map()
@@ -135,5 +157,5 @@ out({
   query: query || null,
   total: byName.size,
   sessions: list.slice(0, limit).map(({ startedAt, match, ...r }) => (query ? { ...r, match } : r)),
-  hint: 'activity: working = in a turn right now; background = its turn ended and it sits at its prompt with a background command or task running (status says busy, but it is not working: free to message or compact); idle; waiting = a prompt waits at the Mac. Closed sessions can be read with last-reply.mjs or reopened with the revive script. hidden: true means he hid it in the Voice app: never message or revive it.',
+  hint: 'activity: working = in a turn right now; background = its turn ended and it sits at its prompt with a background command or task running (status says busy, but it is not working: free to message or compact); idle; waiting = a prompt waits at the Mac. Closed sessions can be read with last-reply.mjs or reopened with the revive script. app: a chat made in the Claude app (started = last used); wake it the same way. hidden: true means he hid it in the Voice app: never message or revive it.',
 })

@@ -12,6 +12,7 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { closedChats, readWoken, sameName } from './desktop-chats.mjs'
 
 const args = process.argv.slice(2)
 // The name's words, quoted or not ("My puzzle game 2"); an option's value isn't one of them.
@@ -46,6 +47,9 @@ let matches = agents.filter((a) => a.sessionId === target || a.id === target || 
 if (!matches.length) {
   matches = agents.filter((a) => norm(a.name).includes(want))
 }
+// A chat of the Claude app that isn't running (other people's computers; see sessions.mjs).
+if (!matches.length && process.env.VOICE_USER_NAME)
+  matches = closedChats({ known: readWoken().known }).filter((c) => c.sessionId === target || sameName(c.name) === sameName(target)).slice(0, 1)
 if (!matches.length) {
   out({
     ok: false,

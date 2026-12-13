@@ -6,7 +6,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-const file = process.env.HIDDEN_FILE || path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'storage', 'hidden-sessions.json')
+const file = process.env.HIDDEN_FILE || path.join(import.meta.dirname, '..', 'storage', 'hidden-sessions.json')
 let input = {}
 let hidden = []
 try {

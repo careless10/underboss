@@ -58,6 +58,11 @@ setTimeout(() => {
   import('#services/computer_access').then((m) => m.watchComputerAccess()).catch(() => {})
 }, 5000).unref()
 
+// Chats of the Claude app that Underboss woke go back to the app once they're quiet (services/woken_chats.ts).
+setTimeout(() => {
+  import('#services/woken_chats').then((m) => m.watchWokenChats()).catch(() => {})
+}, 5000).unref()
+
 // Other people's copies: do they have email or calendar servers of their own (services/connectors.ts)? Once a day.
 setTimeout(() => void coordinator.lookForOwn().catch(() => {}), 60_000).unref()
 

@@ -12,7 +12,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-const file = process.env.NOTES_FILE || path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'storage', 'notes.json')
+const file = process.env.NOTES_FILE || path.join(import.meta.dirname, '..', 'storage', 'notes.json')
 const read = () => {
   try {
     return JSON.parse(fs.readFileSync(file, 'utf8'))

@@ -13,7 +13,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-const file = process.env.ALIASES_FILE || path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'storage', 'aliases.json')
+const file = process.env.ALIASES_FILE || path.join(import.meta.dirname, '..', 'storage', 'aliases.json')
 const read = () => {
   try {
     return JSON.parse(fs.readFileSync(file, 'utf8'))
