@@ -65,6 +65,7 @@ const kill = (pid) => {
   // /T takes the child with it (Windows doesn't end a process's children by itself).
   spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
 }
+const nap = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 const PIPES = '\\\\.\\pipe\\'
 const pipeName = (label) => `underboss-${label}-${createHash('sha1').update(path.resolve(HOME).toLowerCase()).digest('hex').slice(0, 10)}`
 /** Where the supervisor listens (anywhere but Windows: only for trying this file out). */
@@ -108,19 +109,25 @@ function mergeEnv(saved = {}) {
 /**
  * Run a .vbs starter through Task Scheduler: a per-user task, once at 00:00 today, so it never fires by itself
  * (schtasks warns about the past time and still makes it); /Run starts it now, outside the caller's process tree.
- * If Task Scheduler refuses, wscript starts it directly.
+ * If Task Scheduler refuses, wscript starts it directly. It can also take the order and start nothing: by default a task
+ * doesn't start on battery power (learn.microsoft.com, TaskSettings.DisallowStartIfOnBatteries), and then a laptop's
+ * Underboss stayed off without a word. So `began` looks whether it's really there, for up to 10 s. A task that comes
+ * later anyway finds the place taken.
  */
-function runStarter(task, vbs) {
+function runStarter(task, vbs, began) {
   const made = spawnSync('schtasks', ['/Create', '/F', '/TN', task, '/SC', 'ONCE', '/ST', '00:00', '/RL', 'LIMITED', '/TR', `wscript.exe "${vbs}"`], {
     stdio: 'ignore',
     windowsHide: true,
   })
-  const ran = made.status === 0 && spawnSync('schtasks', ['/Run', '/TN', task], { stdio: 'ignore', windowsHide: true }).status === 0
+  let ran = made.status === 0 && spawnSync('schtasks', ['/Run', '/TN', task], { stdio: 'ignore', windowsHide: true }).status === 0
+  if (ran) {
+    for (let i = 0; i < 40 && !began(); i++) nap(250)
+    ran = began()
+  }
   if (!ran) spawn('wscript.exe', [vbs], { cwd: HOME, detached: true, stdio: 'ignore', windowsHide: true }).unref()
   return ran ? 'task' : 'wscript'
 }
 
-const nap = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 const isSupervisor = (label, command) => command.includes('win-service') && command.includes(label)
 /** true, false, or null: a process has the saved number and we can't tell whose it is. */
 function look(label) {
@@ -157,7 +164,7 @@ export function start(label) {
   try {
     fs.writeFileSync(starter, starterText('run', label)) // one made by an older version, or before something moved
   } catch {}
-  runStarter(taskName(label), starter)
+  runStarter(taskName(label), starter, () => pipeOpen(label) !== false)
   return true
 }
 
@@ -205,13 +212,16 @@ export function launch(name, command, args, { cwd = HOME, env = {}, log = logFil
   fs.writeFileSync(path.join(RUN, `${name}.once.json`), JSON.stringify({ command, args, cwd, env, log }, null, 2) + '\n', { mode: 0o600 })
   const vbs = path.join(RUN, `${name}.vbs`)
   fs.writeFileSync(vbs, starterText('once', name))
-  return runStarter(taskName(name), vbs)
+  const began = path.join(RUN, `${name}.began`)
+  fs.rmSync(began, { force: true })
+  return runStarter(taskName(name), vbs, () => fs.existsSync(began))
 }
 
 /** `once`: run a launch() command and wait for it. */
 async function once(name) {
   const spec = readJson(path.join(RUN, `${name}.once.json`))
   if (!spec) process.exit(1)
+  fs.writeFileSync(path.join(RUN, `${name}.began`), String(Date.now()))
   const out = fs.openSync(spec.log, 'a')
   const child = spawn(spec.command, spec.args, { cwd: spec.cwd, env: mergeEnv(spec.env), stdio: ['ignore', out, out], windowsHide: true })
   child.on('error', (e) => fs.writeSync(out, `--- ${name} could not start: ${e.message}\n`))

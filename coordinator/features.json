@@ -1,6 +1,6 @@
 {
   "about": "What Underboss can do: the one list its helper reads at every start (server/app/services/features.ts). Change it together with the feature. bin/publish-plugin.mjs refuses to publish until `checkedFor` is the plugin's version, so read the whole list through before setting it. Plain words for the person; no bugs, no internals. `for`: customers (everyone but Menawer's own bridge) or owner; left out = both. `state`: a switch features.ts looks up when the helper starts. `since`: the version it came in, for \"what's new\".",
-  "checkedFor": "0.6.26",
+  "checkedFor": "0.6.27",
   "features": [
     { "id": "voice", "name": "Voice", "what": "Talk hands-free: they speak, pause, and hear the answer. It keeps listening while Claude works. The cheaper way to talk.", "how": "Live tab, Voice at the top right, tap the circle." },
     { "id": "pro", "name": "Pro", "what": "A live call that answers straight away and can be talked over. Costs about 2 to 3 times as much as Voice.", "how": "Live tab, Pro at the top right, tap the circle." },
