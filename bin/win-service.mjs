@@ -3,7 +3,9 @@
 // too"), the counterpart of the Mac's LaunchAgents, with no admin password:
 //   - a hidden starter in the user's Startup folder (`Underboss <label>.vbs`) runs this file at sign-in as a small
 //     supervisor: it starts the command, restarts it 10 s after it stops (launchd's KeepAlive + ThrottleInterval),
-//     and keeps its own pid and the child's in VOICE_HOME/run/<label>.json;
+//     and keeps its own pid and the child's in VOICE_HOME/run/<label>.json. While it lives it holds a named pipe of its
+//     own: that is how anyone knows it's running. A saved pid alone isn't proof: after the computer restarts, another
+//     program can have that number, and the service then never started again (found 2026-12-14);
 //   - "start now" goes through Task Scheduler (a per-user task that never fires by itself, run on demand), so the
 //     service is not a child of the Claude app or of the setup page and outlives them; wscript is the fallback.
 //   - launch() runs a command once the same way (the Underboss page, started from a chat command).
@@ -16,14 +18,19 @@
 //   node bin/win-service.mjs stop <label>      stop it (it starts again at the next sign-in)
 //   node bin/win-service.mjs remove <label>    stop it and remove the starter and its task
 // As a module: install(label, command, args, { cwd, env }), start, stop, restart, remove, running, logFile, launch.
-import { spawn, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
+import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const SELF = fileURLToPath(import.meta.url)
-const HOME = process.env.VOICE_HOME || path.join(os.homedir(), '.voice')
+const MAIN = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === SELF
+const USUAL_HOME = path.join(os.homedir(), '.voice')
+// The starter names the folder when it isn't the usual one (a starter gets no environment of ours).
+const HOME = (MAIN && process.argv[4]) || process.env.VOICE_HOME || USUAL_HOME
 const RUN = path.join(HOME, 'run')
 const LOGS = path.join(HOME, 'logs')
 const RESTART_MS = 10_000
@@ -58,9 +65,38 @@ const kill = (pid) => {
   // /T takes the child with it (Windows doesn't end a process's children by itself).
   spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
 }
+const PIPES = '\\\\.\\pipe\\'
+const pipeName = (label) => `underboss-${label}-${createHash('sha1').update(path.resolve(HOME).toLowerCase()).digest('hex').slice(0, 10)}`
+/** Where the supervisor listens (anywhere but Windows: only for trying this file out). */
+const pipePath = (label) => (process.platform === 'win32' ? PIPES + pipeName(label) : path.join(os.tmpdir(), `${pipeName(label)}.sock`))
+function pipeOpen(label) {
+  if (process.platform !== 'win32') return fs.existsSync(pipePath(label))
+  try {
+    return fs.readdirSync(PIPES).includes(pipeName(label)) // looks at the names only, connects to nothing
+  } catch {
+    return null // can't tell
+  }
+}
+/** The command line of a running process, or '' (gone, or can't tell). */
+function commandOf(pid) {
+  try {
+    if (process.platform !== 'win32') return execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' }).trim()
+    return execFileSync('powershell.exe', ['-NoProfile', '-Command', `(Get-CimInstance Win32_Process -Filter "ProcessId=${Number(pid)}").CommandLine`], { encoding: 'utf8', timeout: 20_000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+  } catch {
+    return ''
+  }
+}
+/** Is this process what we started for `label` (its last argument: the token file, the bridge's start script)? */
+function ourChild(label, pid) {
+  const last = readJson(specFile(label))?.args?.at(-1)
+  return Boolean(pid && last && alive(pid) && commandOf(pid).includes(last))
+}
 const vbsQuote = (s) => `"${s.replaceAll('"', '""')}"`
 /** A .vbs that runs `node win-service.mjs <mode> <name>` with no window (0 = hidden; False = don't wait). */
-const starterText = (mode, name) => `CreateObject("WScript.Shell").Run ${vbsQuote(`${vbsQuote(process.execPath)} ${vbsQuote(SELF)} ${mode} ${name}`)}, 0, False\r\n`
+const starterText = (mode, name) => {
+  const elsewhere = path.resolve(HOME) === path.resolve(USUAL_HOME) ? '' : ` ${vbsQuote(HOME)}`
+  return `CreateObject("WScript.Shell").Run ${vbsQuote(`${vbsQuote(process.execPath)} ${vbsQuote(SELF)} ${mode} ${name}${elsewhere}`)}, 0, False\r\n`
+}
 
 /** The environment for a child: this one plus the saved one, with one PATH key (Windows keeps it as "Path"). */
 function mergeEnv(saved = {}) {
@@ -80,14 +116,27 @@ function runStarter(task, vbs) {
     windowsHide: true,
   })
   const ran = made.status === 0 && spawnSync('schtasks', ['/Run', '/TN', task], { stdio: 'ignore', windowsHide: true }).status === 0
-  if (!ran) spawn('wscript.exe', [vbs], { detached: true, stdio: 'ignore', windowsHide: true }).unref()
+  if (!ran) spawn('wscript.exe', [vbs], { cwd: HOME, detached: true, stdio: 'ignore', windowsHide: true }).unref()
   return ran ? 'task' : 'wscript'
 }
 
-/** Is the supervisor for this label running? */
-export function running(label) {
-  return alive(readJson(pidFile(label))?.supervisor)
+const nap = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+const isSupervisor = (label, command) => command.includes('win-service') && command.includes(label)
+/** true, false, or null: a process has the saved number and we can't tell whose it is. */
+function look(label) {
+  const p = readJson(pidFile(label))
+  const open = pipeOpen(label)
+  if (open) return true
+  if (!p || !alive(p.supervisor)) return false
+  if (p.pipe && open === false) return false // its pipe is gone, so is it: the number is another program's now
+  // Started by a version before the pipe (until its first update): look at what that process is.
+  const command = commandOf(p.supervisor)
+  return command ? isSupervisor(label, command) : null
 }
+/** Is the supervisor for this label running? */
+export const running = (label) => look(label) !== false
+/** Was it started by this version of the file (older ones know no pipe)? */
+export const current = (label) => pipeOpen(label) === true
 
 /** Save what to run, write the sign-in starter, and start it now (replacing one already running). */
 export function install(label, command, args, { cwd = HOME, env = {} } = {}) {
@@ -105,6 +154,9 @@ export function start(label) {
   if (running(label)) return true
   const starter = starterFile(label)
   if (!fs.existsSync(starter)) return false
+  try {
+    fs.writeFileSync(starter, starterText('run', label)) // one made by an older version, or before something moved
+  } catch {}
   runStarter(taskName(label), starter)
   return true
 }
@@ -113,8 +165,10 @@ export function start(label) {
 export function stop(label) {
   const p = readJson(pidFile(label))
   if (p) {
-    kill(p.supervisor)
-    if (alive(p.child)) kill(p.child)
+    // Only ever what is ours: the saved numbers can be other programs' by now.
+    if (look(label)) kill(p.supervisor)
+    if (ourChild(label, p.child)) kill(p.child)
+    for (let i = 0; i < 50 && pipeOpen(label); i++) nap(100) // or start() would think it still runs
   }
   fs.rmSync(pidFile(label), { force: true })
 }
@@ -122,10 +176,16 @@ export function stop(label) {
 /** Restart what it runs (new code): the supervisor starts it again straight away. */
 export function restart(label) {
   const p = readJson(pidFile(label))
-  if (!p || !alive(p.supervisor)) return start(label)
+  if (!p || !running(label)) return start(label)
   fs.writeFileSync(path.join(RUN, `${label}.now`), '')
-  kill(p.child)
+  if (p.child) kill(p.child)
   return true
+}
+
+/** Stop it and start it again, supervisor too. */
+export function startAfresh(label) {
+  stop(label)
+  return start(label)
 }
 
 export function remove(label) {
@@ -181,14 +241,26 @@ function healByUpdating(label) {
 async function supervise(label) {
   const spec = readJson(specFile(label))
   if (!spec) process.exit(1)
+  // One per label: whoever holds the pipe. It closes by itself when this process ends, however it ends.
+  const door = net.createServer((s) => s.destroy())
+  const held = await new Promise((resolve) => {
+    door.on('error', (e) => resolve(e.code === 'EADDRINUSE' ? 'another' : 'none'))
+    door.listen(pipePath(label), () => resolve('us'))
+  })
+  if (held === 'another') process.exit(0) // already running
+  if (process.platform !== 'win32') process.on('exit', () => fs.rmSync(pipePath(label), { force: true }))
   const had = readJson(pidFile(label))
-  if (had && had.supervisor !== process.pid && alive(had.supervisor)) process.exit(0) // already running
+  if (had && had.supervisor !== process.pid && !had.pipe && alive(had.supervisor)) {
+    if (isSupervisor(label, commandOf(had.supervisor))) process.exit(0) // one of an older version is running
+  }
+  // Its supervisor was ended without it: two at once would fight over the port or the address.
+  if (ourChild(label, had?.child)) kill(had.child)
   fs.mkdirSync(LOGS, { recursive: true })
   const log = logFile(label)
   try {
     if (fs.statSync(log).size > LOG_MAX) fs.renameSync(log, `${log}.1`)
   } catch {}
-  const save = (child) => fs.writeFileSync(pidFile(label), JSON.stringify({ supervisor: process.pid, child: child ?? null, since: Date.now() }))
+  const save = (child) => fs.writeFileSync(pidFile(label), JSON.stringify({ supervisor: process.pid, child: child ?? null, since: Date.now(), ...(held === 'us' ? { pipe: pipeName(label) } : {}) }))
   save(null)
   // A command that keeps stopping (3 times in 5 minutes, each within a minute of starting) is reported to
   // underbossai.com once an hour with its log's last lines (bin/report.mjs; 2026-12-11: the bridge crashed every
@@ -209,6 +281,7 @@ async function supervise(label) {
         resolve(-1)
       })
     })
+    save(null)
     fs.writeSync(out, `--- ${new Date().toISOString()} ${label} stopped (${code})\n`)
     fs.closeSync(out)
     if (code !== 0 && Date.now() - startedAt < 60_000) quickStops.push(Date.now())
@@ -240,12 +313,15 @@ async function supervise(label) {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === SELF) {
+if (MAIN) {
   const [cmd, label] = process.argv.slice(2)
   if (!label) {
     console.log('Usage: node bin/win-service.mjs run|once|status|stop|remove <label>')
     process.exit(1)
   }
+  // Never in the folder it was started from: Windows can't move a folder someone works in, and a keeper started by the
+  // bridge held bridge\server for good, so no update could replace the code (seen on a PC, 2026-12-14).
+  if (cmd === 'run' || cmd === 'once') process.chdir(HOME)
   if (cmd === 'run') await supervise(label)
   else if (cmd === 'once') await once(label)
   else if (cmd === 'status') console.log(running(label) ? 'running' : 'not running')

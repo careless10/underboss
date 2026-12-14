@@ -534,19 +534,16 @@ function scriptEnv(c = readConfig()) {
 // ---------------------------------------------------------------------------------------------
 // Services
 
+/** A script of the installed bridge, as it is on the disk now: an update replaces it while this runs. */
+const bridgeScript = (name) => {
+  const file = path.join(BRIDGE, 'bin', name)
+  return import(`${pathToFileURL(file).href}?${fs.statSync(file).mtimeMs}`)
+}
 /** Windows' services (bin/win-service.mjs in the installed bridge): only after the code is copied. */
-const winService = () => import(pathToFileURL(path.join(BRIDGE, 'bin', 'win-service.mjs')).href)
+const winService = async () => bridgeScript('win-service.mjs')
 /** Is the service running (Mac: loaded in launchd; Windows: its supervisor is alive)? */
-function loaded(label) {
-  if (WIN) {
-    try {
-      const pid = JSON.parse(fs.readFileSync(path.join(HOME, 'run', `${label}.json`), 'utf8')).supervisor
-      process.kill(pid, 0)
-      return true
-    } catch (e) {
-      return e?.code === 'EPERM'
-    }
-  }
+async function loaded(label) {
+  if (WIN) return Boolean((await winService().catch(() => null))?.running(label))
   return spawnSync('launchctl', ['print', `gui/${process.getuid()}/${label}`], { stdio: 'ignore' }).status === 0
 }
 const plistOf = (label) => path.join(AGENTS, `${label}.plist`)
@@ -574,6 +571,39 @@ async function waitFor(check, seconds) {
   return false
 }
 
+/**
+ * The tunnel, and the address as the phone sees it. "Underboss is running" used to mean only this computer: a tester's
+ * tunnel had stopped, an update said all was well, and the phone couldn't reach it (2026-12-14). So: start the tunnel if
+ * it isn't running, look at the public address, and start it afresh once if that doesn't answer. Never fails the update.
+ */
+async function phoneCanReach() {
+  const origin = envValue('PUBLIC_ORIGIN')
+  const reached = (seconds) => waitFor(() => healthy(`${origin}/healthz`, 5000), seconds)
+  // Its name can't be looked up from here (new, or this network hides it): that says nothing about the tunnel.
+  const unseen = () => fetch(`${origin}/healthz`, { signal: AbortSignal.timeout(5000) }).then(() => false, (e) => ['ENOTFOUND', 'EAI_AGAIN'].includes(e?.cause?.code))
+  const tunnel = async (what) => (await bridgeScript('tunnel.mjs')).tunnel(what).catch((e) => `failed: ${e.message}`)
+  const first = await tunnel('up')
+  if (first !== 'none' && !(await reached(45))) {
+    if (await unseen()) {
+      console.log(`! This computer can't look up ${origin} itself yet, so it can't tell whether the phone reaches it. Your phone usually can.`)
+      return false
+    }
+    say('The phone can\'t reach this computer yet; starting its connection again…')
+    const again = await tunnel('restart')
+    if (!(await reached(60))) {
+      console.log(`! Not reachable at ${origin} yet. Underboss keeps trying by itself; the Underboss page shows when it's up.`)
+      if (await healthy('https://www.cloudflare.com/cdn-cgi/trace', 5000)) report(`The phone can't reach this computer after a start (tunnel: ${first}, then ${again})`)
+      return false
+    }
+  }
+  if (first === 'none' && !(await reached(45))) {
+    console.log(`! Not reachable at ${origin} yet. It can take a minute; the Underboss page shows when it's up.`)
+    return false
+  }
+  ok(`and reachable from your phone at ${origin}`)
+  return true
+}
+
 /** A first start can take minutes on a busy computer (a tester's Mac, 2026-12-13: an error at 90 s, up by itself a minute later). */
 async function slowStart() {
   say('Still starting. The first time can take a few minutes; nothing to do…')
@@ -585,7 +615,7 @@ async function start() {
   if (!c) fail('Underboss is not installed yet: run the setup first.')
   if (!/^https:\/\//.test(envValue('PUBLIC_ORIGIN'))) fail('Paste the invite code on the Underboss page first.')
   if (!voiceReady()) fail('Save the Gemini key on the Underboss page first.')
-  if (loaded(c.label)) {
+  if (await loaded(c.label)) {
     // Already loaded: never reinstall a running service (that would cut a call); just wait for it.
     say('Underboss is already set to run in the background; waiting for it to answer…')
   } else {
@@ -596,9 +626,7 @@ async function start() {
     fail(`Underboss didn't answer within 4 minutes. Its log: ${serviceLog(c.label)}`)
   }
   ok(`Underboss is running on this computer (${localUrl()})`)
-  const origin = envValue('PUBLIC_ORIGIN')
-  if (await waitFor(() => healthy(`${origin}/healthz`, 5000), 45)) ok(`and reachable from your phone at ${origin}`)
-  else console.log(`! Not reachable at ${origin} yet. The tunnel can take a minute; the Underboss page shows when it's up.`)
+  await phoneCanReach()
 }
 
 /** SessionStart: load the LaunchAgents again if they were unloaded (they restart themselves otherwise). */
@@ -613,12 +641,12 @@ async function ensure() {
   }
   if (WIN) {
     const svc = await winService().catch(() => null)
-    for (const label of [c.tunnelLabel, c.label]) if (svc && serviceMade(label) && !loaded(label)) svc.start(label)
+    for (const label of [c.tunnelLabel, c.label]) if (svc && serviceMade(label) && !svc.running(label)) svc.start(label)
     return
   }
   if (!MAC) return
   for (const label of [c.tunnelLabel, c.label]) {
-    if (fs.existsSync(plistOf(label)) && !loaded(label)) {
+    if (fs.existsSync(plistOf(label)) && !(await loaded(label))) {
       spawnSync('launchctl', ['bootstrap', `gui/${process.getuid()}`, plistOf(label)], { stdio: 'ignore' })
     }
   }
@@ -752,7 +780,7 @@ async function install({ updating = false } = {}) {
   writeConfig(config)
   // Windows won't replace files a running program has open (the bridge's native modules), so an update stops the
   // bridge first and starts it again after the build.
-  const stoppedForUpdate = WIN && loaded(config.label)
+  const stoppedForUpdate = WIN && (await loaded(config.label))
   if (stoppedForUpdate) {
     say('Stopping Underboss while its code is replaced…')
     ;(await winService()).stop(config.label)
@@ -798,7 +826,10 @@ async function install({ updating = false } = {}) {
     say('Restarting Underboss with the new code…')
     if (WIN) (await winService()).start(config.label)
     else spawnSync('launchctl', ['kickstart', '-k', `gui/${process.getuid()}/${config.label}`], { stdio: 'ignore' })
-    if ((await waitFor(() => healthy(`${localUrl()}/healthz`), 90)) || (await healByUpdating()) || (await slowStart())) ok('Underboss is running')
+    if ((await waitFor(() => healthy(`${localUrl()}/healthz`), 90)) || (await healByUpdating()) || (await slowStart())) {
+      ok('Underboss is running')
+      await phoneCanReach()
+    }
     else fail(`Underboss didn't come back within 4 minutes. Its log: ${serviceLog(config.label)}`)
   } else if (stoppedForUpdate) (await winService()).start(config.label)
   // A running page would serve the old code: restart it. A first install (or one not connected
@@ -935,9 +966,9 @@ async function status() {
     [`installed`, `${c.pluginVersion} in ${HOME}`],
     ['address', origin || 'not connected yet (paste the invite code on the Underboss page)'],
     ['voice', envValue('VOICE_RELAY_TOKEN') ? 'voice credit (Underboss account)' : envValue('GEMINI_API_KEY') ? 'own Gemini key' : 'missing'],
-    ['bridge service', loaded(c.label) ? 'loaded' : 'not loaded'],
+    ['bridge service', (await loaded(c.label)) ? 'loaded' : 'not loaded'],
     ['bridge', (await healthy(`${localUrl()}/healthz`)) ? `answering on ${localUrl()}` : 'not answering'],
-    ['tunnel service', loaded(c.tunnelLabel) ? 'loaded' : 'not loaded'],
+    ['tunnel service', (await loaded(c.tunnelLabel)) ? 'loaded' : 'not loaded'],
     ['from the phone', origin ? ((await healthy(`${origin}/healthz`, 6000)) ? 'reachable' : 'NOT reachable') : '-'],
     ['Claude command', c.claude ? `${c.claude}${claudeSignedIn(c.claude) ? '' : ' (NOT signed in)'}` : 'missing'],
     ['updates', c.autoUpdate === false ? 'automatic updates are off' : `automatic${readJson(UPDATES)?.lookedAt ? `, last looked ${new Date(readJson(UPDATES).lookedAt).toLocaleString()}: ${readJson(UPDATES).result ?? ''}` : ''}`],

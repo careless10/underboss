@@ -128,6 +128,14 @@ function prune(now = Date.now()) {
   return items!
 }
 
+/** A chat got another name (services/chat_names.ts): what it asked stays under the new one. Returns how many. */
+export function renameInQueue(from: string, to: string): number {
+  const theirs = load().filter((i) => i.from && norm(i.from) === norm(from))
+  for (const i of theirs) i.from = to
+  if (theirs.length) changed()
+  return theirs.length
+}
+
 /** Old shape kept for older builds and the web bell: everything open counts as urgent. */
 export function counts() {
   return { urgent: prune().length, normal: 0, low: 0 }

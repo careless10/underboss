@@ -66,7 +66,9 @@ setTimeout(() => {
 // Other people's copies: do they have email or calendar servers of their own (services/connectors.ts)? Once a day.
 setTimeout(() => void coordinator.lookForOwn().catch(() => {}), 60_000).unref()
 
-// A plugin install keeps itself up to date (services/auto_update.ts); does nothing on a bridge set up by hand.
+// A plugin install keeps itself up to date (services/auto_update.ts) and reachable from the phone
+// (services/address_watch.ts); both do nothing on a bridge set up by hand.
 setTimeout(() => {
   import('#services/auto_update').then((m) => m.watchForUpdates()).catch(() => {})
+  import('#services/address_watch').then((m) => m.watchAddress()).catch(() => {})
 }, 5000).unref()

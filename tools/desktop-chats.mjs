@@ -4,6 +4,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { nameKey } from './chat-names.mjs'
 
 const HEAD = 64 * 1024
 const TAIL = 256 * 1024
@@ -12,8 +13,8 @@ const NEWEST = 600
 const DAYS = 90
 const FROM_APP = '"entrypoint":"claude-desktop"'
 
-/** "My puzzle game 2", "my-puzzle game2": the same name. */
-export const sameName = (s) => String(s ?? '').toLowerCase().replace(/[\s_-]+/g, '')
+/** "My puzzle game 2", "my-puzzle game2", "🟢 My puzzle game 2": the same name (the rule: chat-names.mjs). */
+export const sameName = nameKey
 
 const records = (text) =>
   text.split('\n').flatMap((line) => {

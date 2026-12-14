@@ -1,6 +1,7 @@
 import { spokenWordsRule } from '#services/spoken_words'
 import { OWNER, personalize, userName } from '#services/user_name'
 import { featureNotes } from '#services/features'
+import { NEWS, chatName, chatNotes } from '#services/chat_names'
 import restaurants, { restaurantNotes } from '#services/restaurants'
 import whatsapp, { draftChoices, whatsappNotes } from '#services/whatsapp'
 import { aboutThem, isOwner, phoneWords, profileStamp, writingRule } from '#services/profile'
@@ -165,6 +166,7 @@ class Coordinator {
   #startedAt = 0
   #restartDelay = 1000
   #sessionId: string | null = null
+  #heard = '' // the last NEWS it was given
   #knows = '' // which answers to the first-time questions its instructions hold (services/profile.ts)
   #told = '' // ...and which ones the connected phones were told
   #profileTimer: NodeJS.Timeout | undefined
@@ -282,8 +284,16 @@ class Coordinator {
     this.#turns.set(id, turn)
     this.#trimTurns()
     hub.publish({ type: 'turn.queued', id, text: shown, source, ...(extra?.note ? { note: extra.note } : {}), ...(extra?.allowed ? { allowed: extra.allowed } : {}) })
-    this.#write({ type: 'user', uuid: id, message: { role: 'user', content: text } })
+    this.#write({ type: 'user', uuid: id, message: { role: 'user', content: this.#news() + text } })
     return { turn, duplicate: false }
+  }
+
+  /** Once, in front of the first request after an update: what it remembers that isn't true any more (services/chat_names.ts). */
+  #news() {
+    if (this.#heard === NEWS.id) return ''
+    this.#heard = NEWS.id
+    this.#saveState()
+    return `[bridge note] ${NEWS.text}\n\n`
   }
 
   /** Is it answering something the person said after `at`? Their yes counts only then (services/whatsapp.ts). */
@@ -342,7 +352,9 @@ class Coordinator {
     const about = tool('profile.mjs')
     // Blocks SendMessage to, and reviving, sessions he hid in the Voice app (a hook, not an
     // instruction: the coordinator can't talk its way past it). Quoted for a folder with a space in it.
-    const guard = tool('hidden-guard.mjs')
+    // It also fills in each message's address: whatever name the coordinator wrote becomes the chat's own (a chat called
+    // "🟢 Garden Plan" never got what was sent to "Garden Plan", 2026-12-14; services/chat_names.ts).
+    const guard = tool('send-guard.mjs')
     const preToolUse = [{ matcher: 'SendMessage|Bash', hooks: [{ type: 'command', command: `node "${guard}"` }] }]
     // Other people's copies: email and calendar through their own connectors and servers (services/connectors.ts), each call
     // checked by tools/connector-guard.mjs.
@@ -367,6 +379,7 @@ class Coordinator {
       .replaceAll('__CONNECTORS__', mailAndCalendar(tool('connectors.mjs')))
       .replaceAll('__LANGUAGE__', writingRule()) +
       (spokenWordsRule() ? `\n\n${personalize(spokenWordsRule())}\n` : '') +
+      `\n\n${chatNotes(sessions)}\n` +
       `\n\n${featureNotes()}\n` +
       (whatsapp.available ? `\n${whatsappNotes(tool('whatsapp.mjs'))}\n` : '') +
       (restaurants.available ? `\n${restaurantNotes(tool('restaurants.mjs'))}\n` : '')
@@ -469,8 +482,12 @@ class Coordinator {
     // Don't hand the bridge's own secrets to the Claude process.
     const childEnv = { ...process.env }
     for (const k of ['OPENAI_API_KEY', 'GEMINI_API_KEY', 'AUTH_PASSPHRASE', 'APP_KEY']) delete childEnv[k]
-    // tools/hidden-guard.mjs names the person in its refusal.
+    // tools/send-guard.mjs names the person in its refusal, and leaves the coordinator itself out of the chats.
     if (userName() !== OWNER) childEnv.VOICE_USER_NAME = userName()
+    childEnv.COORDINATOR_NAME = env.get('COORDINATOR_NAME') || 'voice-coordinator'
+    if (env.get('CLAUDE_BIN')) childEnv.CLAUDE_BIN = env.get('CLAUDE_BIN')
+    // sessions.mjs may hand out addresses that send-guard.mjs reads.
+    childEnv.CHAT_ADDRESSES = '1'
 
     // A command of its own that hangs (a window waiting on the computer, a session list that doesn't answer) held the
     // reply for Claude Code's usual 2 minutes, in silence (2026-12-13, a tester's third question). After this it goes on
@@ -849,7 +866,7 @@ class Coordinator {
       case 'ListAgents':
         return hub.publish({ type: 'activity', id: turnId, label: 'Checking sessions' })
       case 'SendMessage':
-        return hub.publish({ type: 'delivery', id: turnId, to: String(input.to ?? '?'), status: 'sending' })
+        return hub.publish({ type: 'delivery', id: turnId, to: chatName(String(input.to ?? '?')), status: 'sending' })
       case 'Skill':
         return hub.publish({ type: 'activity', id: turnId, label: `Using ${input.skill ?? 'a skill'}` })
       case 'Bash': {
@@ -892,10 +909,12 @@ class Coordinator {
       ok = ok && parsed.success !== false
       detail = parsed.message ?? text
     } catch {}
+    // send-guard.mjs held it back and said why (closed, or two with that name): the coordinator goes on from there.
+    if (!ok && text.includes('Nothing was sent yet:')) return
     hub.publish({
       type: 'delivery',
       id: use.turnId,
-      to: String(use.to ?? '?'),
+      to: chatName(String(use.to ?? '?')),
       status: ok ? 'delivered' : 'failed',
       detail: detail.slice(0, 300),
     })
@@ -963,6 +982,7 @@ class Coordinator {
         if (!choices.length) choices.push(...draftChoices(parsed.text))
       } else parsed.text = [parsed.text, "(That message isn't waiting any more. Ask me to write it again.)"].filter(Boolean).join('\n')
     }
+    if (parsed.target) parsed.target = chatName(parsed.target)
     if (turn) {
       turn.status = 'completed'
       turn.result = parsed
@@ -1006,12 +1026,14 @@ class Coordinator {
       const data = JSON.parse(fs.readFileSync(this.#stateFile, 'utf8'))
       if (typeof data.sessionId === 'string') this.#sessionId = data.sessionId
       if (typeof data.contextTokens === 'number') this.#contextTokens = data.contextTokens
+      if (typeof data.heard === 'string') this.#heard = data.heard
     } catch {}
+    if (!this.#sessionId) this.#heard = NEWS.id // a new conversation remembers nothing old
   }
 
   #saveState() {
     fs.mkdirSync(path.dirname(this.#stateFile), { recursive: true })
-    fs.writeFileSync(this.#stateFile, JSON.stringify({ sessionId: this.#sessionId, contextTokens: this.#contextTokens }, null, 2))
+    fs.writeFileSync(this.#stateFile, JSON.stringify({ sessionId: this.#sessionId, contextTokens: this.#contextTokens, heard: this.#heard }, null, 2))
   }
 }
 

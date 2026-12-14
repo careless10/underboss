@@ -24,6 +24,14 @@ export function isHidden(name: string | null | undefined): boolean {
   return Boolean(name) && listHidden().includes(String(name))
 }
 
+/** A hidden chat got another name (services/chat_names.ts): it stays hidden. Returns 1 when it was. */
+export function renameInHidden(from: string, to: string): number {
+  if (!listHidden().includes(from)) return 0
+  setHidden(from, false)
+  setHidden(to, true)
+  return 1
+}
+
 /** Hide a session (or show it again); returns the new list. */
 export function setHidden(name: string, hidden: boolean): string[] {
   const set = new Set(listHidden())

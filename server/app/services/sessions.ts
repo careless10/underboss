@@ -7,6 +7,7 @@ import env from '#start/env'
 import logger from '@adonisjs/core/services/logger'
 import { listAsks } from '#services/permissions'
 import { listHidden } from '#services/hidden'
+import { chatName, noteChats } from '#services/chat_names'
 
 const run = promisify(execFile)
 
@@ -139,6 +140,7 @@ export async function listSessions(maxAgeMs = 10_000, all = false): Promise<Sess
     maxBuffer: 4 * 1024 * 1024,
   })
   const raw = JSON.parse(stdout) as any[]
+  void noteChats(raw, all)
   const seen = new Set<string>()
   const list = raw
     // Neither coordinator is a robot: his own, nor the Voice Dev test one (voice-coordinator-dev,
@@ -287,7 +289,8 @@ type CompactEvents = { onStep?: (step: CompactStep | 'done' | 'failed', detail?:
 async function agentByName(name: string) {
   const bin = env.get('CLAUDE_BIN') || 'claude'
   const { stdout } = await run(bin, ['agents', '--json'], { timeout: 20_000, maxBuffer: 4 * 1024 * 1024 })
-  return (JSON.parse(stdout) as any[]).find((x) => x.name === name && x.pid) ?? null
+  const running = (JSON.parse(stdout) as any[]).filter((x) => x.pid)
+  return running.find((x) => x.name === name) ?? running.find((x) => x.name === chatName(name)) ?? null
 }
 
 // ---------------------------------------------------------------------------- compact (typed into the session)

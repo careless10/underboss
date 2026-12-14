@@ -132,17 +132,9 @@ function claudeStatus() {
 // 22:20 it did: one health check timed out 4 s into his call, the page re-installed the service,
 // which killed the bridge mid-call, and launchd refused the reload that followed.
 const LABEL = process.env.VOICE_LABEL || 'app.voice.bridge'
-function serviceLoaded() {
-  if (process.platform === 'win32') {
-    // Windows (bin/win-service.mjs): is the service's supervisor alive?
-    try {
-      const home = process.env.VOICE_HOME || path.join(os.homedir(), '.voice')
-      process.kill(JSON.parse(fs.readFileSync(path.join(home, 'run', `${LABEL}.json`), 'utf8')).supervisor, 0)
-      return true
-    } catch (e) {
-      return e?.code === 'EPERM'
-    }
-  }
+async function serviceLoaded() {
+  // Windows (bin/win-service.mjs): is the service's supervisor alive?
+  if (process.platform === 'win32') return (await import('./win-service.mjs')).running(LABEL)
   if (process.platform !== 'darwin') return null
   try {
     execFileSync('launchctl', ['print', `gui/${process.getuid()}/${LABEL}`], { stdio: 'ignore', timeout: 5000 })
@@ -170,14 +162,14 @@ let startError = ''
 async function status() {
   const origin = envValue('PUBLIC_ORIGIN')
   const bridge = practice || (await answers(bridgeUrl('/healthz'), 4000))
-  const service = practice || !MANAGER ? null : serviceLoaded()
+  const service = practice || !MANAGER ? null : await serviceLoaded()
   // Voice credit (2026-12-11): join.mjs wrote the Underboss relay settings, so speech runs on the Underboss server
   // and no key of their own is needed (the relay settings take over every Gemini and OpenAI call).
   const credit = envValue('VOICE_RELAY_URL').length > 0 && envValue('VOICE_RELAY_TOKEN').length > 0
   const s = { practice, managed: Boolean(MANAGER), origin, invite: /^https:\/\//.test(origin), gemini: credit || envValue('GEMINI_API_KEY').length > 0, credit, bridge, service, starting: Boolean(starting), startError, claude: claudeStatus(), folder: folderInfo() }
   if (practice || !bridge) return s
   const [remote, local] = await Promise.all([origin ? answers(`${origin}/healthz`, 5000) : false, bridgeStatus()])
-  return { ...s, remote, coordinator: local?.coordinator?.status ?? 'unknown', paired: local?.paired ?? { count: 0, lastAt: null } }
+  return { ...s, remote, coordinator: local?.coordinator?.status ?? 'unknown', paired: local?.paired ?? { count: 0, lastAt: null }, chats: local?.chats ?? null }
 }
 
 // The plugin's manager starts the background service (LaunchAgent) and waits for it to answer. A service that is
@@ -188,7 +180,7 @@ function startService() {
   if (starting) return starting
   startError = ''
   starting = (async () => {
-    if (serviceLoaded() && (await answers(bridgeUrl('/healthz'), 4000))) return true
+    if ((await serviceLoaded()) && (await answers(bridgeUrl('/healthz'), 4000))) return true
     return runManagerStart()
   })().finally(() => (starting = null))
   return starting
@@ -520,13 +512,20 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-copy]');if
 const say=(t)=>'tell Claude: <b>“'+esc(t)+'”</b> <button class="quiet" data-copy="'+esc(t)+'">Copy</button>';
 
 async function claudeLogin(btn,err){btn.disabled=true;try{await post('/api/claude-login');btn.textContent='Opening a Claude page in your browser…';const w=$('loginwait');if(w)w.hidden=false}catch(e){$(err).textContent=e.message;btn.disabled=false}}
+// Can every running chat be called by name (services/chat_names.ts)?
+function chatsText(c){
+  const n=c.found===1?'1 running':c.found+' running';
+  if(!c.closed.length)return n+(c.found===1?', and it can be called by name.':', all can be called by name.');
+  return n+'. Can’t be called yet: '+c.closed.slice(0,5).map(esc).join(', ')+'. Close and open '+(c.closed.length===1?'it':'them')+' again in Claude.';
+}
 function dash(){
   const paired=st.paired&&st.paired.count>0,coord=st.coordinator,cl=st.claude||{};
   const host=(st.origin||'').replace('https://','');
   const rows=[
     row(st.bridge?'ok':'bad','Running on this computer',st.bridge?'Starts by itself when you sign in to the computer.':'Not answering. It restarts by itself; if this stays, '+say('Check Underboss')),
-    row(st.remote?'ok':'bad','Reachable from your phone',st.remote?esc(host):'Not reachable at '+esc(host)+' yet. It can take a minute.'),
+    row(st.remote?'ok':'bad','Reachable from your phone',st.remote?esc(host):'Not reachable at '+esc(host)+' yet. Underboss keeps trying by itself; it can take a few minutes.'),
     row(!cl.found?'warn':!cl.signedIn?'warn':coord==='ready'?'ok':'warn','Claude helper',!cl.found?'Getting Claude ready on this computer…':!cl.signedIn?'Needs you to sign in to Claude once.':coord==='ready'?'Ready to pass your words to Claude.':'Starting ('+esc(coord)+')…',cl.found&&!cl.signedIn?'<button id="blogin">Sign in to Claude</button>':''),
+    ...(st.chats&&st.chats.found?[row(st.chats.closed.length?'warn':'ok','Your Claude chats',chatsText(st.chats))]:[]),
     row(paired?'ok':'warn','Phone',paired?'Signed in '+ago(st.paired.lastAt)+(st.paired.count>1?' · '+st.paired.count+' sign-ins':''):'No phone signed in yet.'),
   ];
   const good=st.bridge&&st.remote&&cl.signedIn&&coord==='ready'&&paired;
@@ -541,7 +540,7 @@ function dash(){
 }
 async function refresh(){
   st=await fetch('/api/status').then(r=>r.json());$('practice').hidden=!st.practice;
-  if(st.practice&&previewDash){st.remote=true;st.coordinator='ready';st.paired={count:1,lastAt:Date.now()-60000};st.claude={found:true,signedIn:true};st.origin=st.origin||'https://sara.underbossai.com';$('setup').hidden=true;$('dash').hidden=false;dash();return}
+  if(st.practice&&previewDash){st.remote=true;st.coordinator='ready';st.paired={count:1,lastAt:Date.now()-60000};st.claude={found:true,signedIn:true};st.chats={found:4,closed:[]};st.origin=st.origin||'https://sara.underbossai.com';$('setup').hidden=true;$('dash').hidden=false;dash();return}
   const paired=st.paired&&st.paired.count>0;
   if(st.bridge&&paired&&!st.practice){
     // A phone signed in with the code on screen: switch to the status view (code() clears it once it's used).

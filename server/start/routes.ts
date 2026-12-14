@@ -405,8 +405,9 @@ router.get('/local/status', async ({ request, response }) => {
   const { pairedInfo } = await import('#services/pairing')
   const { default: coordinator } = await import('#services/coordinator')
   const { quiet } = await import('#services/auto_update')
+  const { chatCheck } = await import('#services/chat_names')
   const c = coordinator.status
-  return { coordinator: { status: c.status, busy: c.busy }, paired: pairedInfo(), origin: env.get('PUBLIC_ORIGIN') ?? '', quiet: quiet() }
+  return { coordinator: { status: c.status, busy: c.busy }, paired: pairedInfo(), origin: env.get('PUBLIC_ORIGIN') ?? '', quiet: quiet(), chats: chatCheck() }
 })
 
 // Other people's copies: what they have for email and calendar, connectors or servers of their own (`node tools/connectors.mjs`).

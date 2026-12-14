@@ -20,8 +20,10 @@ export const LOOK_EVERY_MS = 12 * 3_600_000
 let lastUsedAt = Date.now()
 let askedAt = 0
 
-/** A call, Fake real-time, the app on screen, or a request being answered. */
-const inUse = () => coordinator.inCall || handsFreeActive() || presenceMode() !== 'away' || coordinator.status.busy
+/** A call, Fake real-time, or the app on screen: someone is there. */
+export const someoneThere = () => coordinator.inCall || handsFreeActive() || presenceMode() !== 'away'
+/** Someone is there, or a request is being answered. */
+const inUse = () => someoneThere() || coordinator.status.busy
 
 /** Nobody has used Underboss for a few minutes, so restarting it disturbs no one (GET /local/status). */
 export const quiet = (now = Date.now()) => !inUse() && now - lastUsedAt >= QUIET_MS
@@ -39,12 +41,20 @@ const readJson = (file: string) => {
   }
 }
 
-/** Starts the clock; does nothing on a bridge that isn't a plugin install. */
-export function watchForUpdates() {
+/** The plugin install this bridge belongs to (the folder above holds a config.json naming it), or null: one set up by hand. */
+export function pluginInstall(): { home: string; config: Record<string, any> } | null {
   const root = projectRoot()
   const home = path.dirname(root)
   const config = readJson(path.join(home, 'config.json'))
-  if (!config?.source || path.resolve(String(config.bridge ?? '')) !== root) return false
+  return config?.source && path.resolve(String(config.bridge ?? '')) === root ? { home, config } : null
+}
+
+/** Starts the clock; does nothing on a bridge that isn't a plugin install. */
+export function watchForUpdates() {
+  const root = projectRoot()
+  const install = pluginInstall()
+  if (!install) return false
+  const { home } = install
   const startedAt = Date.now()
   setInterval(() => {
     const now = Date.now()

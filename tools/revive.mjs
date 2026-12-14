@@ -18,6 +18,7 @@ import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
+import { splitAddress } from './chat-names.mjs'
 import { changeWoken, closedChats, readWoken, sameName } from './desktop-chats.mjs'
 
 const run = promisify(execFile)
@@ -26,7 +27,13 @@ const cli = (args, opts = {}) => run(claude, args, { timeout: 60000, maxBuffer: 
 
 /** What to do about `name`, from the official `claude agents --json --all` list. */
 export function plan(name, agents, folderExists = fs.existsSync) {
-  const same = agents.filter((a) => a.name === name)
+  const exact = agents.filter((a) => a.name === name)
+  // Said without its dot or emoji, or a little differently: fine while only one chat can be meant.
+  const loose = exact.length ? [] : agents.filter((a) => a.name && sameName(a.name) === sameName(name))
+  const called = [...new Set(loose.map((a) => a.name))]
+  if (called.length > 1) return { status: 'several', name, chats: called.slice(0, 5).map((n) => ({ name: n, running: loose.some((a) => a.name === n && a.pid) })), hint: 'More than one chat can be meant. Ask which one, then use its name exactly as written here.' }
+  const same = exact.length ? exact : loose
+  if (called.length) name = called[0]
   if (same.some((a) => a.pid)) return { status: 'live', name }
   const closed = same.filter((a) => a.sessionId).sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))[0]
   if (!closed) return { status: 'not_found', name, hint: 'No chat with this name on this computer: not a background session and not one of the Claude app. Check the name with sessions.mjs. A terminal tab, or a session on another machine or in the cloud, has to be opened there.' }
@@ -78,8 +85,9 @@ export async function release(sessionId) {
 
 async function main(args) {
   const at = args.indexOf('--session')
-  const session = at >= 0 ? String(args[at + 1] ?? '') : ''
-  const name = args.filter((a, i) => !a.startsWith('--') && !(at >= 0 && i === at + 1)).join(' ').trim()
+  const asked = splitAddress(args.filter((a, i) => !a.startsWith('--') && !(at >= 0 && i === at + 1)).join(' '))
+  const session = at >= 0 ? String(args[at + 1] ?? '') : (asked.id ?? '')
+  const name = asked.name
   if (!name) return { status: 'failed', error: 'Usage: revive.mjs "<session name>" [--session <id>] [--dry-run | --release]' }
   const { woken, copies, known } = readWoken()
 

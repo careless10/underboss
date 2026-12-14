@@ -11,6 +11,7 @@
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import { nameKey, pointer } from './chat-names.mjs'
 import { closedChats, readWoken } from './desktop-chats.mjs'
 
 const args = process.argv.slice(2)
@@ -107,6 +108,11 @@ function activity(a) {
   return a.sessionId && turnEnded(String(a.sessionId)) ? 'background' : 'working'
 }
 
+// Running chats that share a name: each keeps its row, with the address only it has (tools/send-guard.mjs reads it; a
+// bridge from before that hook doesn't set CHAT_ADDRESSES).
+const running = agents.filter((a) => a.pid && a.name && a.sessionId && a.name !== coordinator).map((a) => nameKey(a.name))
+const isTwin = (a) => Boolean(process.env.CHAT_ADDRESSES && a.pid && a.sessionId) && running.filter((k) => k === nameKey(a.name)).length > 1
+
 const rows = agents
   .filter((a) => a.name && a.name !== coordinator)
   .map((a) => ({
@@ -120,6 +126,7 @@ const rows = agents
     startedAt: a.startedAt ?? 0,
     match: score(String(a.name)),
     ...(hidden.includes(String(a.name)) ? { hidden: true } : {}),
+    ...(isTwin(a) ? { to: pointer({ name: String(a.name), sessionId: a.sessionId }) } : {}),
   }))
 
 // The Claude app's chats stop when the app is closed, and Claude's own list drops them. Menawer's own wake script doesn't
@@ -145,6 +152,11 @@ if (process.env.VOICE_USER_NAME) {
 // One row per name: prefer the running one, then the newest.
 const byName = new Map()
 for (const r of rows) {
+  if (r.to) {
+    byName.set(r.to, r)
+    continue
+  }
+  if (!r.running && rows.some((x) => x.to && x.name === r.name)) continue
   const prev = byName.get(r.name)
   if (!prev || (r.running && !prev.running) || (r.running === prev.running && r.startedAt > prev.startedAt)) byName.set(r.name, r)
 }
@@ -157,5 +169,5 @@ out({
   query: query || null,
   total: byName.size,
   sessions: list.slice(0, limit).map(({ startedAt, match, ...r }) => (query ? { ...r, match } : r)),
-  hint: 'activity: working = in a turn right now; background = its turn ended and it sits at its prompt with a background command or task running (status says busy, but it is not working: free to message or compact); idle; waiting = a prompt waits at the Mac. Closed sessions can be read with last-reply.mjs or reopened with the revive script. app: a chat made in the Claude app (started = last used); wake it the same way. hidden: true means he hid it in the Voice app: never message or revive it.',
+  hint: 'activity: working = in a turn right now; background = its turn ended and it sits at its prompt with a background command or task running (status says busy, but it is not working: free to message or compact); idle; waiting = a prompt waits at the Mac. Closed sessions can be read with last-reply.mjs or reopened with the revive script. app: a chat made in the Claude app (started = last used); wake it the same way. to: several running sessions have this name; the address only this one has, for SendMessage and last-reply.mjs, exactly as written. hidden: true means he hid it in the Voice app: never message or revive it.',
 })

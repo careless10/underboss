@@ -12,6 +12,7 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { splitAddress } from './chat-names.mjs'
 import { closedChats, readWoken, sameName } from './desktop-chats.mjs'
 
 const args = process.argv.slice(2)
@@ -46,6 +47,11 @@ const want = norm(target)
 let matches = agents.filter((a) => a.sessionId === target || a.id === target || norm(a.name) === want)
 if (!matches.length) {
   matches = agents.filter((a) => norm(a.name).includes(want))
+}
+// "🟢 Garden Plan" said as "Garden Plan", or the start of its id ("Garden Plan #1a2b3c4d", from send-guard.mjs).
+if (!matches.length) {
+  const { name, id } = splitAddress(target)
+  matches = agents.filter((a) => (id ? a.sessionId?.startsWith(id) : a.name && sameName(a.name) === sameName(name)))
 }
 // A chat of the Claude app that isn't running (other people's computers; see sessions.mjs).
 if (!matches.length && process.env.VOICE_USER_NAME)

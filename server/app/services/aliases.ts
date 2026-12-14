@@ -44,6 +44,15 @@ export function saveAlias(alias: string, session: string): Alias {
   return saved
 }
 
+/** A chat got another name (services/chat_names.ts): its aliases go along. Returns how many. */
+export function renameInAliases(from: string, to: string): number {
+  const list = listAliases()
+  const theirs = list.filter((a) => a.session === from)
+  // An alias that is now the chat's own name has nothing left to say.
+  if (theirs.length) write(list.filter((a) => a.session !== from || a.alias !== clean(to)).map((a) => (a.session === from ? { ...a, session: to } : a)))
+  return theirs.length
+}
+
 export function deleteAlias(alias: string) {
   write(listAliases().filter((a) => a.alias !== clean(alias)))
 }

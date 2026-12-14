@@ -8,6 +8,7 @@ import env from '#start/env'
 import { createDirectAsk, finish, listAsks, type AskAnswer } from '#services/permissions'
 import { notify } from '#services/push'
 import { isHidden } from '#services/hidden'
+import { noteChats } from '#services/chat_names'
 import { projectRoot } from '#services/paths'
 
 /**
@@ -320,6 +321,7 @@ function noticeWaiting(a: Agent) {
 
 async function look() {
   const list = await agents()
+  void noteChats(list)
   const pendingNow = new Set<string>()
   const waitingNow = new Set<string>()
   for (const a of list) {
