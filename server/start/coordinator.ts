@@ -18,6 +18,7 @@ import restaurants from '#services/restaurants'
 import whatsapp from '#services/whatsapp'
 import '#services/push' // notifies the installed app about session updates
 import '#services/chat_history' // keeps Chat's last messages on disk for new devices and restarts
+import '#services/unheard' // keeps which recent replies he didn't hear
 
 startResolvingSecrets()
 

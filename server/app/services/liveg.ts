@@ -1,4 +1,4 @@
-import { markSpoken } from '#services/spoken'
+import { HEARD_MS, markSpoken } from '#services/spoken'
 import { randomBytes, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -627,7 +627,8 @@ export class Relay {
     const said = this.#voicing.filter((v) => v.at <= this.#turnStartedAt)
     if (!said.length) return
     this.#voicing = this.#voicing.filter((v) => !said.includes(v))
-    for (const v of said) for (const id of v.ids) markSpoken(id, status, 'real-time')
+    const heard = status === 'cut' ? Date.now() - this.#turnStartedAt >= HEARD_MS : undefined
+    for (const v of said) for (const id of v.ids) markSpoken(id, status, 'real-time', heard)
   }
   #startedAt = Date.now()
   // Watchdog for a silent Gemini: when it last sent anything (audio, transcript, tool call), since

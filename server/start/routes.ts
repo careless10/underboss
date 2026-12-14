@@ -71,14 +71,16 @@ router
         router.post('turns/:id/segment', [TurnsController, 'segment']) // Smart Turn pieces (services/turn_segments.ts)
         router.get('turns/:id', [TurnsController, 'show'])
         router.get('turns/:id/audio', [TurnsController, 'audio']) // a voice note from Chat, to play it again
-        // Fake real-time and Tap: was this reply read aloud to the end, or cut off? (services/spoken.ts)
+        // Fake real-time and Tap: was this reply read aloud to the end, or cut off? (services/spoken.ts) `heard`, with a cut:
+        // it counts as heard. 'again': a cut that counted doesn't any more, it will be read once more.
         router.post('turns/:id/spoken', async ({ params, request, response }) => {
           const { markSpoken } = await import('#services/spoken')
           const status = request.input('status')
           const via = request.input('via') === 'tap' ? 'tap' : 'fake-real-time'
           if (typeof params.id !== 'string' || !/^[0-9a-f-]{36}$/i.test(params.id)) return response.badRequest({ error: 'id must be a UUID' })
-          if (status !== 'read' && status !== 'cut') return response.badRequest({ error: "status must be 'read' or 'cut'" })
-          return { status: markSpoken(params.id, status, via) }
+          if (status !== 'read' && status !== 'cut' && status !== 'again') return response.badRequest({ error: "status must be 'read', 'cut' or 'again'" })
+          const heard = request.input('heard')
+          return { status: markSpoken(params.id, status, via, typeof heard === 'boolean' ? heard : undefined) }
         })
         router.post('interrupt', [TurnsController, 'interrupt'])
         router.post('tts', [SpeechController, 'tts'])
@@ -476,6 +478,26 @@ router.post('/local/restaurants', async ({ request, response }) => {
     }
   } catch (e) {
     return response.status(409).send({ error: (e as Error).message })
+  }
+})
+
+// The recent replies he didn't hear (`node tools/unheard.mjs read|count [--hours N]`, services/unheard.ts). `read`: the
+// coordinator's answer to this turn reads them out, so once he has heard it they count as heard.
+router.get('/local/unheard', async ({ request, response }) => {
+  if (!isLocal(request)) return response.forbidden({ error: 'Local only' })
+  const { unheard, UNHEARD } = await import('#services/unheard')
+  const { handsFreeActive } = await import('#services/presence')
+  const { default: coordinator } = await import('#services/coordinator')
+  const hours = Math.min(24, Math.max(0, Number(request.input('hours')) || 0))
+  const now = Date.now()
+  const live = handsFreeActive(now) || coordinator.inCall
+  const r = unheard(now, { live, ...(hours ? { minutes: hours * 60 } : {}) }, request.input('read') === '1' ? coordinator.turnId : null)
+  return {
+    ok: true,
+    hours: hours || UNHEARD.minutes / 60,
+    replies: r.replies.map((x) => ({ from: x.from, minutesAgo: Math.round((now - x.at) / 60_000), why: x.mark === 'cut' ? 'cut off in its first seconds' : 'never read aloud', state: x.state, text: x.text.slice(0, 1500) })),
+    older: r.older,
+    aboutToBeRead: r.waiting,
   }
 })
 

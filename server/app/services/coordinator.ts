@@ -318,6 +318,11 @@ class Coordinator {
     if (this.#proc && !this.#busy) this.#recycle('instructions changed', note)
   }
 
+  /** The turn it is answering now: the id its reply will have. */
+  get turnId() {
+    return this.#active[0]?.id ?? null
+  }
+
   /** Ask Claude to stop the turn it is running (same control message the Agent SDK sends). */
   interrupt() {
     if (!this.#proc || !this.#active.length) return false
@@ -348,6 +353,7 @@ class Coordinator {
     const reminder = tool('reminder.mjs')
     // Directions and links on his phone outside a Live call (Fake real-time; /local/phone, 2026-12-01).
     const phone = tool('phone.mjs')
+    const unheard = tool('unheard.mjs') // the recent replies he didn't hear (services/unheard.ts)
     // Other people's copies only: their name, languages and background, or the first-time questions (services/profile.ts).
     const about = tool('profile.mjs')
     // Blocks SendMessage to, and reviving, sessions he hid in the Voice app (a hook, not an
@@ -374,6 +380,7 @@ class Coordinator {
       .replaceAll('__CALLBACK__', callback)
       .replaceAll('__REMINDER__', reminder)
       .replaceAll('__PHONE__', phone)
+      .replaceAll('__UNHEARD__', unheard)
       .replaceAll('__REVIVE__', tool('revive.mjs'))
       .replaceAll('__ABOUT__', aboutThem(about))
       .replaceAll('__CONNECTORS__', mailAndCalendar(tool('connectors.mjs')))
@@ -399,6 +406,7 @@ class Coordinator {
       `Bash(node ${callback}:*)`,
       `Bash(node ${reminder}:*)`,
       `Bash(node ${phone}:*)`,
+      `Bash(node ${unheard}:*)`,
       ...(isOwner() ? [] : [`Bash(node ${about}:*)`, `Bash(node ${tool('revive.mjs')}:*)`]),
       `Bash(python3 ${home}/.claude/${revive}:*)`,
       `Bash(python3 ~/.claude/${revive}:*)`,
@@ -882,7 +890,9 @@ class Coordinator {
               ? 'Contacting Codex'
               : cmd.includes('restaurants.mjs check')
                 ? 'Looking for a table'
-                : 'Running a helper'
+                : cmd.includes('unheard.mjs')
+                  ? 'Looking for what you missed'
+                  : 'Running a helper'
         return hub.publish({ type: 'activity', id: turnId, label })
       }
     }
