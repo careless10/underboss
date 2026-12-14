@@ -16,6 +16,7 @@ import { startResolvingSecrets } from '#services/secrets'
 import { listSessions } from '#services/sessions'
 import restaurants from '#services/restaurants'
 import whatsapp from '#services/whatsapp'
+import { wireNewSessions } from '#services/new_session'
 import '#services/push' // notifies the installed app about session updates
 import '#services/chat_history' // keeps Chat's last messages on disk for new devices and restarts
 import '#services/unheard' // keeps which recent replies he didn't hear
@@ -33,6 +34,9 @@ whatsapp.wire({
   sessions: () => listSessions(10_000, true),
 })
 if (env.get('COORDINATOR_AUTOSTART') !== false) setTimeout(() => void whatsapp.start().catch(() => {}), 4000).unref()
+
+// New sessions, only for the person (services/new_session.ts).
+wireNewSessions({ personAsking: () => coordinator.personAsking })
 
 // Free tables at restaurants (services/restaurants.ts).
 restaurants.wire({
@@ -73,6 +77,7 @@ setTimeout(() => {
   import('#services/auto_update').then((m) => m.watchForUpdates()).catch(() => {})
   import('#services/address_watch').then((m) => m.watchAddress()).catch(() => {})
   import('#services/check_in').then((m) => m.startCheckIns()).catch(() => {}) // once an hour: which version runs here
+  import('#services/asked_update').then((m) => m.watchAsked({ personAsking: () => coordinator.personAsking, note: (t) => coordinator.note(t) })).catch(() => {})
 }, 5000).unref()
 
 // Claude's 5-hour and weekly limits, with a warning at 80% and 95% (services/claude_limits.ts).

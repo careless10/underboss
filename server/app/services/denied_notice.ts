@@ -2,6 +2,7 @@ import { plainSoon } from '#services/allow_flow'
 import { listDenials } from '#services/denials'
 import { generic, plainLanguage, wantsLine } from '#services/plain_words'
 import { notify } from '#services/push'
+import { askAbout, forCard } from '#services/stopped_card'
 
 /**
  * The notification for something auto mode refused: which session, and what it wanted in plain words (it used to carry
@@ -13,6 +14,8 @@ export async function tellDenied(id: string) {
   if (!d) return
   const plain = await plainSoon(d).catch(() => null)
   const line = wantsLine(plain ?? generic({ tool: d.tool, text: d.full }))
+  // A session Underboss opened: a question with Deny and Allow instead.
+  if (forCard(d) && askAbout(d, line, plain)) return
   const then =
     d.rule.kind === 'hard' ? '' : plainLanguage().startsWith('ar') ? 'السماح لها من Permissions في Underboss.' : 'You can allow it in Underboss, under Permissions.'
   await notify({ title: `${d.session} was stopped`, body: [line, then].filter(Boolean).join('\n'), tag: 'blocked' }).catch(() => {})

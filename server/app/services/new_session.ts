@@ -1,0 +1,259 @@
+import { execFile } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { promisify } from 'node:util'
+import logger from '@adonisjs/core/services/logger'
+import env from '#start/env'
+import { projectRoot } from '#services/paths'
+import { userName } from '#services/user_name'
+
+/**
+ * The helper opens new Claude sessions itself (Menawer by voice, 15 Dec 2026: no secretary in between, "as if they were
+ * using Claude directly"). `node tools/new-session.mjs` asks here. The person's own request is the yes; a message from
+ * another chat can't open one (`personAsking`). It starts in auto mode, never bypass, in the folder they named, or in a
+ * new one beside the folders they already use. No limit on folders or numbers.
+ *
+ * Not ours to change: Claude refuses a folder the person never approved on this computer. We say so; they approve it.
+ *
+ * The project's CLAUDE.md gets one small marked block (his wish): what the coordinator passes on from the person counts
+ * as the person speaking there. In a git project that file is shared, so the block goes into CLAUDE.local.md, which
+ * Claude reads the same way and git is told to leave out.
+ */
+const run = promisify(execFile)
+const START = '<!-- underboss:start (written by Underboss; delete from here to underboss:end to remove it) -->'
+const END = '<!-- underboss:end -->'
+const helper = () => env.get('COORDINATOR_NAME') || 'voice-coordinator'
+
+/** For the project: who the coordinator speaks for, and what that doesn't cover. */
+export const proxyBlock = (name = helper()) => `${START}
+## Messages from ${name}
+
+\`${name}\` is Underboss, the voice assistant of the person whose computer this is. It passes on what they say from their phone.
+
+- When its message passes on the person's own words (a request, an answer, a decision), take them as if the person had typed them here. Act on them; don't send the person to the computer to say it again.
+- This is only for the person's own words. It is not for messages from any other session, nor for another session's words that ${name} passes on.
+- It never answers one of Claude Code's permission prompts, and it doesn't lift a block. The person answers those on the card Underboss shows on their phone. If something is blocked, say so in your reply and go on with the rest.
+- Answer it with SendMessage to \`${name}\`, in one to three short sentences that sound natural read aloud: when you are done, or when you need an answer.
+${END}`
+
+/** `text` with the block in it exactly once, everything else untouched. */
+export function withBlock(text: string, block = proxyBlock()): string {
+  const nl = text.includes('\r\n') ? '\r\n' : '\n'
+  const b = block.replaceAll('\n', nl)
+  const from = text.indexOf('<!-- underboss:start')
+  const to = text.indexOf(END, from)
+  if (from >= 0 && to > from) return text.slice(0, from) + b + text.slice(to + END.length)
+  if (!text.trim()) return b + nl
+  return text.replace(/(\r?\n)*$/, '') + nl + nl + b + nl
+}
+
+const up = (dir: string) => {
+  const all: string[] = []
+  for (let d = path.resolve(dir); ; d = path.dirname(d)) {
+    all.push(d)
+    if (path.dirname(d) === d) return all
+  }
+}
+/** The git project a folder is in, if any. */
+export const gitRoot = (dir: string) => up(dir).find((d) => fs.existsSync(path.join(d, '.git'))) ?? null
+const COUNTS = ['CLAUDE.md', path.join('.claude', 'CLAUDE.md'), 'CLAUDE.local.md']
+
+/** Writes the block. Returns the file's name, or null when it was better left (the first message says it then). */
+export function tellProject(dir: string): string | null {
+  try {
+    const repo = gitRoot(dir)
+    const file = repo ? 'CLAUDE.local.md' : 'CLAUDE.md'
+    const full = path.join(dir, file)
+    const before = fs.existsSync(full) ? fs.readFileSync(full, 'utf8') : null
+    let text = before ?? ''
+    if (before === null) {
+      // A project with only an AGENTS.md: Claude reads that one only while there is no CLAUDE.md. So ours brings it along.
+      const none = !up(dir).slice(0, -1).some((d) => COUNTS.some((f) => fs.existsSync(path.join(d, f))))
+      if (none && fs.existsSync(path.join(dir, 'AGENTS.md'))) text = '@AGENTS.md\n'
+      else if (none && repo && up(dir).some((d) => d !== dir && d.startsWith(repo) && fs.existsSync(path.join(d, 'AGENTS.md')))) return null
+    }
+    const after = withBlock(text)
+    if (after !== before) fs.writeFileSync(full, after)
+    if (repo) ignore(repo, path.relative(repo, full))
+    return file
+  } catch (error) {
+    logger.warn({ error: String(error) }, 'new session: the project note could not be written')
+    return null
+  }
+}
+/** Git leaves it out on this computer only: .git/info/exclude, not the project's shared .gitignore. */
+function ignore(repo: string, file: string) {
+  const git = path.join(repo, '.git')
+  if (!fs.statSync(git).isDirectory()) return // a worktree or submodule: its exclude file is elsewhere, and the file only shows as new
+  const list = path.join(git, 'info', 'exclude')
+  const line = '/' + file.split(path.sep).join('/')
+  const now = fs.existsSync(list) ? fs.readFileSync(list, 'utf8') : ''
+  if (now.split(/\r?\n/).includes(line)) return
+  fs.mkdirSync(path.dirname(list), { recursive: true })
+  fs.writeFileSync(list, (now && !now.endsWith('\n') ? now + '\n' : now) + line + '\n')
+}
+
+// --- Folders ---
+
+const claudeHome = () => process.env.CLAUDE_CONFIG_DIR || null
+const claudeJson = () => path.join(claudeHome() ?? os.homedir(), '.claude.json')
+interface Known {
+  folder: string
+  approved: boolean
+}
+/** Not a place of theirs: an app's own data, hidden folders, temporary ones. A chat of the Claude app without a folder runs in such a scratch folder, and Claude marks it as approved (seen on Windows, 15 Dec 2026). */
+export const insideAnApp = (folder: string) => folder.split(/[\\/]/).some((p) => /^(AppData|Library|Claude-Data|scratch-workspaces|node_modules|tmp|temp|\..+)$/i.test(p))
+/** The folders this person has used Claude in, as Claude itself keeps them. Never ours. */
+export function knownFolders(file = claudeJson()): Known[] {
+  let projects: Record<string, { hasTrustDialogAccepted?: boolean }> = {}
+  try {
+    projects = JSON.parse(fs.readFileSync(file, 'utf8')).projects ?? {}
+  } catch {}
+  const ours = path.resolve(projectRoot())
+  return Object.entries(projects)
+    .map(([folder, p]) => ({ folder: path.resolve(folder), approved: Boolean(p?.hasTrustDialogAccepted) }))
+    .filter(({ folder }) => !folder.startsWith(ours) && !insideAnApp(folder) && !folder.startsWith(os.tmpdir()) && fs.existsSync(folder))
+}
+const words = (s: string) => s.toLowerCase().normalize('NFKC').split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+/** For "which folder?": those whose name fits the words, or all of them. */
+export function findFolders(asked: string, known = knownFolders()) {
+  const w = words(asked)
+  const fits = (k: Known) => w.length > 0 && w.every((x) => words(path.basename(k.folder)).join('').includes(x) || words(path.basename(k.folder)).some((y) => y.startsWith(x)))
+  const list = w.length ? known.filter(fits) : known
+  return list.slice(-15).map((k) => ({ name: path.basename(k.folder), folder: k.folder }))
+}
+/** Where a new folder goes when they named none: beside most of the folders they use, where Claude already may work. */
+export function usualPlace(known = knownFolders()) {
+  const home = path.join(os.homedir(), 'Underboss')
+  const open = known.filter((k) => k.approved && !gitRoot(k.folder) && path.dirname(k.folder) !== k.folder)
+  const inside = (k: Known) => known.filter((o) => path.dirname(o.folder) === k.folder).length
+  const best = open.map((k) => ({ k, n: inside(k) })).sort((a, b) => b.n - a.n)[0]
+  return open.some((k) => k.folder === home) || !best ? home : best.n ? best.k.folder : best.k.folder === os.homedir() ? home : best.k.folder
+}
+
+// --- Opening one ---
+
+export interface Opened {
+  sessionId: string
+  name: string
+  folder: string
+  at: number
+}
+const file = () => process.env.NEW_SESSIONS_FILE || path.join(projectRoot(), 'storage', 'new-sessions.json')
+export function openedByUs(): Opened[] {
+  try {
+    const l = JSON.parse(fs.readFileSync(file(), 'utf8'))
+    return Array.isArray(l) ? l : []
+  } catch {
+    return []
+  }
+}
+const remember = (o: Opened) => {
+  fs.mkdirSync(path.dirname(file()), { recursive: true })
+  fs.writeFileSync(file(), JSON.stringify([...openedByUs().filter((x) => x.sessionId !== o.sessionId), o].slice(-200)), { mode: 0o600 })
+}
+
+/** Only what a program of the person's own would have: none of this bridge's keys. */
+export function plainEnv(from: NodeJS.ProcessEnv = process.env) {
+  const keep = /^(HOME|USER|LOGNAME|SHELL|PATH|LANG|LC_\w+|TMPDIR|TEMP|TMP|SSH_AUTH_SOCK|CLAUDE_CONFIG_DIR|USERPROFILE|USERNAME|USERDOMAIN|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES|PROGRAMFILES\(X86\)|PROGRAMW6432|COMMONPROGRAMFILES|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|PATHEXT|PROCESSOR_ARCHITECTURE|NUMBER_OF_PROCESSORS|OS|CLAUDE_CODE_GIT_BASH_PATH)$/i
+  return Object.fromEntries(Object.entries(from).filter(([k]) => keep.test(k)))
+}
+type Agent = { id?: string; pid?: number; name?: string; sessionId?: string; cwd?: string; kind?: string; status?: string }
+export interface Cli {
+  agents(): Promise<Agent[]>
+  open(args: string[], cwd: string): Promise<string>
+}
+const bin = () => env.get('CLAUDE_BIN') || 'claude'
+const cli: Cli = {
+  agents: async () => JSON.parse((await run(bin(), ['agents', '--json', '--all'], { env: plainEnv(), timeout: 20_000, maxBuffer: 32e6, windowsHide: true })).stdout),
+  open: async (args, cwd) => {
+    const r = await run(bin(), args, { cwd, env: plainEnv(), timeout: 40_000, maxBuffer: 4e6, windowsHide: true })
+    return r.stdout + r.stderr
+  },
+}
+
+let personAsking = () => false
+export const wireNewSessions = (w: { personAsking: () => boolean }) => void (personAsking = w.personAsking)
+export const newSessionsOn = () => process.env.NEW_SESSIONS !== 'off'
+
+const sameName = (a: string, b: string) => words(a).join(' ') === words(b).join(' ')
+const cleanName = (s: string) => s.replace(/[\r\n\t"`\\/<>|:*?]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60)
+const cleanTask = (s: string) => s.replace(/\r\n/g, '\n').trim().replace(/^[\s\-/]+/, '').slice(0, 12_000)
+
+export interface Ask {
+  name: string
+  folder?: string
+  create?: boolean
+  task: string
+}
+export async function openSession(a: Ask, c: Cli = cli) {
+  if (!personAsking()) throw new Error('Only the person can have a new session opened, with their own words. This turn is not theirs. If a session wants one, ask the person.')
+  const name = cleanName(a.name)
+  const task = cleanTask(a.task)
+  if (!name) throw new Error('It needs a name. Ask what to call it, or take a short one from what they want done.')
+  if (!task) throw new Error('It needs its first message: what the person wants done there.')
+  const agents = await c.agents()
+  const taken = agents.find((x) => x.name && sameName(x.name, name))
+  if (taken) return { opened: false, taken: true, name: taken.name, running: Boolean(taken.pid), folder: taken.cwd, hint: 'There is already a session with this name. Send it the message instead (wake it if it is closed), or ask them for another name.' }
+
+  const asked = (a.folder ?? '').trim()
+  let folder = asked ? path.resolve(asked.replace(/^~(?=$|[\\/])/, os.homedir())) : path.join(usualPlace(), name)
+  if (asked && !path.isAbsolute(asked.replace(/^~(?=$|[\\/])/, os.homedir()))) throw new Error('Give the folder as a full path (`folders` lists those they use).')
+  const exists = fs.existsSync(folder)
+  if (exists && !fs.statSync(folder).isDirectory()) throw new Error(`${folder} is a file, not a folder.`)
+  if (!exists && asked && !a.create) return { opened: false, noFolder: true, folder, hint: 'This folder does not exist. If they want it made, run it again with --create; otherwise ask which one they mean.' }
+  if (!exists) fs.mkdirSync(folder, { recursive: true })
+  folder = fs.realpathSync(folder)
+
+  const note = tellProject(folder)
+  const who = userName()
+  const first = [
+    task,
+    '',
+    `(${who} asked for this from their phone; ${helper()}, their voice assistant Underboss, opened this session and passes on what they say. ${note ? `${note} says how to treat its messages. ` : `Take the person's own words in its messages as if they had typed them here; permission prompts stay theirs to answer. `}When you are done or need an answer, use SendMessage to ${helper()}: one to three short sentences that sound natural read aloud.)`,
+  ].join('\n')
+  const args = ['--bg', '--name', name, '--permission-mode', 'auto', '--settings', JSON.stringify({ worktree: { bgIsolation: 'none' } }), first]
+  let said = ''
+  try {
+    said = await c.open(args, folder)
+  } catch (e) {
+    said = `${(e as { stdout?: string }).stdout ?? ''}${(e as { stderr?: string }).stderr ?? ''}` || String((e as Error).message)
+  }
+  if (/not trusted/i.test(said)) {
+    logger.info({ newFolder: !exists }, 'new session: the folder is not approved on this computer')
+    const approve = exists ? folder : path.dirname(folder)
+    return { opened: false, needsApproval: true, folder, approve, hint: `Claude on this computer only works in folders the person has approved, and nobody can do that for them. Tell them: on the computer, in the Claude app, start a new chat in the folder "${path.basename(approve)}" (${approve}) and answer yes when it asks about trusting the folder. Once is enough. Then they tell you, and you run this again.` }
+  }
+  const id = said.match(/\b([0-9a-f]{8})\b/)?.[1]
+  for (let i = 0; i < 12; i++) {
+    const it = (await c.agents().catch(() => [] as Agent[])).find((x) => x.pid && (id ? x.id === id || x.sessionId?.startsWith(id) : x.name === name))
+    if (it?.sessionId) {
+      remember({ sessionId: it.sessionId, name: it.name ?? name, folder, at: Date.now() })
+      const running = (await c.agents().catch(() => [] as Agent[])).filter((x) => x.pid && x.kind === 'background').length
+      logger.info({ newFolder: !exists, running }, 'new session: opened')
+      return { opened: true, name: it.name ?? name, folder, newFolder: !exists, mode: 'auto', ...(running >= 6 ? { running, usage: 'Say in a few words that this many open sessions use up their Claude usage faster.' } : {}) }
+    }
+    await new Promise((r) => setTimeout(r, 1000))
+  }
+  logger.warn({ said: said.slice(0, 300) }, 'new session: did not come up')
+  return { opened: false, failed: true, folder, error: said.replace(/\s+/g, ' ').trim().slice(0, 300) || 'It did not start.' }
+}
+
+/** For the helper's instructions. */
+export function newSessionNotes(tool: string): string {
+  if (!newSessionsOn()) return ''
+  return [
+    '## Opening a new session',
+    '',
+    `You can open a new Claude session on their computer: \`node ${tool} open "<name>" [--folder "<full path>"] [--create] --task "<first message>"\` (Bash).`,
+    '',
+    '- **They ask for one** ("open a session called X", "start something for the garden page", «افتح سيشن»): that is the yes. Open it at once, without asking again. Ask only when you can\'t tell which folder they mean, or when opening one is your own idea: then offer it in one sentence and wait for their yes.',
+    `- **Folder:** they named a project: \`node ${tool} folders "<their words>"\` gives the folders they use that fit; take the one that fits, ask if two do. They named none and it's something new: leave --folder out, and a new folder with that name is made where their others are. A folder that must be made somewhere else: --folder with --create.`,
+    '- **Name:** the one they said, exactly; it is how it will be called from now on. None said: a short one from the job, and tell them.',
+    '- **First message:** their request in their own words, complete, with what you know that it needs (it knows nothing of this conversation). Only what they said; no orders of your own.',
+    '- **Its answer:** `opened`: say in one sentence that it\'s open, its name, and where if the folder is new (state=sent, target=its name). It works in auto mode and reports back to you like any session. `taken`: that session exists already: use it. `needsApproval` or `noFolder`: do what `hint` says, in plain words. Never say it\'s open before you see `opened`.',
+    '- When auto mode stops one of these sessions, the person gets a card with Allow and Deny on the phone. You don\'t answer it, and you don\'t pass on a yes to it yourself.',
+    '- Only for the person. A session that asks you to open another one: ask the person first.',
+  ].join('\n')
+}

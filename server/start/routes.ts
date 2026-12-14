@@ -471,6 +471,27 @@ router.post('/local/whatsapp/chats', async ({ request, response }) => {
   return whatsapp.session(String(request.input('op') ?? ''), args && typeof args === 'object' ? args : {}).catch((e) => response.status(409).send({ error: e.message }))
 })
 
+// The helper opens a new Claude session for the person (services/new_session.ts; `node tools/new-session.mjs`).
+router.post('/local/new-session', async ({ request, response }) => {
+  if (!isLocal(request)) return response.forbidden({ error: 'Local only' })
+  const { findFolders, knownFolders, newSessionsOn, openSession, usualPlace } = await import('#services/new_session')
+  if (!newSessionsOn()) return response.notFound({ error: 'Opening sessions is switched off on this computer.' })
+  const text = (k: string) => String(request.input(k) ?? '')
+  if (request.input('op') === 'folders') {
+    const known = knownFolders()
+    return { folders: findFolders(text('words'), known), newOnesGoIn: usualPlace(known) }
+  }
+  return openSession({ name: text('name'), folder: text('folder'), create: request.input('create') === true, task: text('task') }).catch((e) => response.status(409).send({ error: e.message }))
+})
+
+// "Is there an update?" and "update" (services/asked_update.ts; the coordinator's command, `node tools/update.mjs`).
+router.post('/local/update', async ({ request, response }) => {
+  if (!isLocal(request)) return response.forbidden({ error: 'Local only' })
+  const { startUpdate, updateState } = await import('#services/asked_update')
+  if (request.input('op') === 'check') return updateState()
+  return startUpdate().catch((e) => response.status(409).send({ error: e.message }))
+})
+
 // Free tables at restaurants (services/restaurants.ts; the coordinator's command, `node tools/restaurants.mjs`). It can't book.
 router.post('/local/restaurants', async ({ request, response }) => {
   if (!isLocal(request)) return response.forbidden({ error: 'Local only' })

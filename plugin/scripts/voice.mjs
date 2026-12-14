@@ -13,7 +13,7 @@
 //   ensure                        restart the services if they aren't loaded (SessionStart hook)
 //   status                        is everything running?
 //   update [--source <folder>]    copy and build the newest code, keep settings, restart
-//   auto-update [--now]           update by itself if GitHub has a new version and nobody is using Underboss
+//   auto-update [--now] [--asked] update by itself if GitHub has a new version and nobody is using Underboss
 //                                 (the running bridge asks twice a day through bin/auto-update.mjs)
 //   uninstall [--keep-files]      stop and remove the services and ~/.voice
 //
@@ -914,9 +914,9 @@ async function autoUpdate() {
   const note = (o) => fs.writeFileSync(UPDATES, JSON.stringify(Object.assign(seen, o), null, 2) + '\n')
   const up = await healthy(`${localUrl()}/healthz`, 5000)
   if (!flag('--now') && Date.now() - (seen.lookedAt ?? 0) < (up ? LOOK_EVERY_MS : LOOK_EVERY_BROKEN_MS)) return
-  // In use: leave without noting a look, so the next ask (minutes later) tries again.
-  if (up && !(await nobodyUsingIt())) return
-  note({ lookedAt: Date.now() })
+  // In use: leave without noting a look, so the next ask (minutes later) tries again. --asked: the person asked for it.
+  if (up && !flag('--asked') && !(await nobodyUsingIt())) return
+  note({ lookedAt: Date.now(), result: undefined }) // the last look's result would read as this one's (asked_update.ts)
   const git = (args) => spawnSync('git', ['-C', c.source, ...args], { stdio: 'ignore', timeout: 120_000, windowsHide: true }).status === 0
   if (!git(['fetch', '-q', 'origin'])) return note({ result: "couldn't reach GitHub" })
   let newest = ''
@@ -925,7 +925,7 @@ async function autoUpdate() {
   } catch {}
   if (!newest) return note({ result: "couldn't read the newest version" })
   // Not built: an update that was cut off halfway (the computer went off); config.json already names the new version.
-  if ((newest !== c.pluginVersion && newest !== seen.skip) || !built(BRIDGE)) {
+  if ((newest !== c.pluginVersion && (newest !== seen.skip || flag('--asked'))) || !built(BRIDGE)) {
     const good = c.commit || gitOut(c.source, ['rev-parse', 'HEAD'])
     const manager = path.join(c.source, 'plugin', 'scripts', 'voice.mjs')
     const log = path.join(LOGS, 'update.log')

@@ -43,6 +43,8 @@ export interface Ask {
   expiresAt: number
   /** No countdown: it waits at the Mac until answered there or here (a computer-use request). */
   untimed?: boolean
+  /** Auto mode stopped it already (services/stopped_card.ts): a question, not something that is waiting. */
+  stopped?: boolean
 }
 
 export interface AskAnswer {
@@ -150,6 +152,9 @@ export function createDirectAsk(o: {
   detail: string
   waitMs: number
   untimed?: boolean
+  line?: string
+  plain?: Plain | null
+  stopped?: boolean
   notice: { title: string; body: string }
   onAnswer: (answer: AskAnswer) => void
 }): Ask {
@@ -167,6 +172,8 @@ export function createDirectAsk(o: {
     at: now,
     expiresAt: now + o.waitMs,
     ...(o.untimed && { untimed: true }),
+    ...(o.line && { line: o.line, plain: o.plain ?? null }),
+    ...(o.stopped && { stopped: true }),
     input: {},
     suggestions: [],
     waiters: [],

@@ -48,6 +48,8 @@ export function appOpened(version: unknown, agent: string) {
 export const dueIn = (s: Saved, version: string, now = Date.now()) => (s.version !== version || !s.at || s.at > now ? 0 : Math.max(0, s.at + HOUR - now))
 
 let newest: string | null = null
+/** What the last answer said; null before the first. */
+export const newestVersion = () => newest
 /** The newest version, when it isn't the one here (a lower one counts too: that's how a bad release is taken back). */
 export const otherVersion = () => (newest && newest !== installedVersion() ? newest : null)
 

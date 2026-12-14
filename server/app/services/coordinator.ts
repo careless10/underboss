@@ -1,6 +1,8 @@
 import { spokenWordsRule } from '#services/spoken_words'
 import { OWNER, personalize, userName } from '#services/user_name'
-import { featureNotes } from '#services/features'
+import { updateNotes } from '#services/asked_update'
+import { newSessionNotes, newSessionsOn } from '#services/new_session'
+import { featureNotes, installedVersion } from '#services/features'
 import { NEWS, chatName, chatNotes } from '#services/chat_names'
 import { heardLimits } from '#services/claude_limits'
 import restaurants, { restaurantNotes } from '#services/restaurants'
@@ -302,6 +304,11 @@ class Coordinator {
     return this.#active.some((a) => a.origin === 'user' && (this.#turns.get(a.id)?.createdAt ?? 0) > at)
   }
 
+  /** Is it answering the person themselves right now, not a message from another chat? */
+  get personAsking() {
+    return this.#active.length > 0 && this.#active.every((a) => a.origin === 'user')
+  }
+
   /** Something it asked for arrived after its reply (services/restaurants.ts): its next turn, told to the person like a session's update. */
   note(text: string, tries = 40) {
     if (this.#stopping) return
@@ -390,7 +397,9 @@ class Coordinator {
       `\n\n${chatNotes(sessions)}\n` +
       `\n\n${featureNotes()}\n` +
       (whatsapp.available ? `\n${whatsappNotes(tool('whatsapp.mjs'))}\n` : '') +
-      (restaurants.available ? `\n${restaurantNotes(tool('restaurants.mjs'))}\n` : '')
+      (restaurants.available ? `\n${restaurantNotes(tool('restaurants.mjs'))}\n` : '') +
+      (installedVersion() ? `\n${updateNotes(tool('update.mjs'))}\n` : '') +
+      (newSessionsOn() ? `\n${newSessionNotes(tool('new-session.mjs'))}\n` : '')
 
     // Only these may run; with --permission-mode dontAsk everything else is denied
     // without a prompt. The coordinator cannot approve anything for other sessions.
@@ -438,6 +447,8 @@ class Coordinator {
       )
 
     if (whatsapp.available) allowed.push(`Bash(node ${tool('whatsapp.mjs')}:*)`)
+    if (newSessionsOn()) allowed.push(`Bash(node ${tool('new-session.mjs')}:*)`)
+    if (installedVersion()) allowed.push(`Bash(node ${tool('update.mjs')}:*)`)
     if (restaurants.available) allowed.push(`Bash(node ${tool('restaurants.mjs')}:*)`)
     if (connectors) allowed.push('Bash(date)', 'Bash(date:*)', `Bash(node ${tool('connectors.mjs')}:*)`, ...connectorTools())
 
@@ -896,7 +907,11 @@ class Coordinator {
                 ? 'Looking for a table'
                 : cmd.includes('unheard.mjs')
                   ? 'Looking for what you missed'
-                  : 'Running a helper'
+                  : cmd.includes('update.mjs')
+                    ? 'Looking for an update'
+                    : cmd.includes('new-session.mjs open')
+                      ? 'Opening a session'
+                      : 'Running a helper'
         return hub.publish({ type: 'activity', id: turnId, label })
       }
     }

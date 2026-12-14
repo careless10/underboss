@@ -120,8 +120,8 @@ async function knockOnDoors() {
  * the person's first request. A new id = a new note for everyone.
  */
 export const NEWS = {
-  id: 'chat-names-1',
-  text: "Underboss was updated just now: sessions that couldn't be messaged, found or woken before can be reached now, whatever is in their name. Every earlier failure in this conversation is out of date. When the person names such a session, send again and go by what happens this time. Nothing to say about this note; the person's words follow.",
+  id: 'new-sessions-1',
+  text: "Underboss was updated just now. You can open new sessions yourself now (see \"Opening a new session\"); whatever you said before about not being able to is out of date. And sessions that couldn't be messaged, found or woken before can be reached now, whatever is in their name. Every earlier failure in this conversation is out of date. When the person names such a session, send again and go by what happens this time. Nothing to say about this note; the person's words follow.",
 }
 
 /** For the helper's instructions (coordinator.ts). Seen on 14 Dec 2026: it asked "the first one or the second one?" and then couldn't tell them apart. */
