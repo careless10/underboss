@@ -227,20 +227,76 @@ const PARTS = ['server', 'web', 'coordinator', 'tools', 'bin']
 const SKIP = new Set(['server/build', 'server/public', 'server/.env', 'server/tmp', 'web/dist', 'bin/ios'])
 const skipped = (rel) => SKIP.has(rel) || /(^|\/)(node_modules|__pycache__|\.DS_Store)$/.test(rel) || rel.endsWith('.orig')
 
+// The version that works, set aside until the new one is built. Before (2026-12-14), an update deleted it first: the
+// build failed on three testers' Macs, and Underboss there could not have started again after a restart.
+const PREVIOUS = path.join(HOME, 'previous')
+const built = (dir) => fs.existsSync(path.join(dir, 'server', 'build', 'bin', 'server.js'))
+/** Move a folder; on Windows a virus scanner can hold one for a moment, so it's tried for a few seconds. */
+function move(from, to) {
+  for (let tries = 0; ; tries++) {
+    try {
+      return fs.renameSync(from, to)
+    } catch (e) {
+      if (!WIN || tries >= 10) throw e
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500)
+    }
+  }
+}
+const gone = (dir) => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 })
+
+/**
+ * Set the installed code aside, when it's a built one. If it can't be moved (Windows, a program still using a file),
+ * everything stays where it was and this throws: deleting it piece by piece took the settings too (tried 2026-12-14).
+ */
+function setAside() {
+  if (!built(BRIDGE)) return // keep what an interrupted update set aside, if any
+  gone(PREVIOUS)
+  fs.mkdirSync(PREVIOUS, { recursive: true })
+  const moved = []
+  try {
+    for (const part of PARTS) {
+      if (!fs.existsSync(path.join(BRIDGE, part))) continue
+      move(path.join(BRIDGE, part), path.join(PREVIOUS, part))
+      moved.push(part)
+    }
+  } catch (e) {
+    for (const part of moved) move(path.join(PREVIOUS, part), path.join(BRIDGE, part))
+    gone(PREVIOUS)
+    throw e
+  }
+}
+
+/** The new code didn't build: put the version that worked back, with its settings. False when there is none. */
+function putBack() {
+  if (!built(PREVIOUS)) return false
+  try {
+    for (const part of PARTS) {
+      if (!fs.existsSync(path.join(PREVIOUS, part))) continue
+      gone(path.join(BRIDGE, part))
+      move(path.join(PREVIOUS, part), path.join(BRIDGE, part))
+    }
+    gone(PREVIOUS)
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** Fresh copy of the code into ~/.voice/bridge, keeping its settings (server/.env) and data (storage/). */
 function copyCode(source) {
   fs.mkdirSync(BRIDGE, { recursive: true })
-  const envFile = path.join(BRIDGE, 'server', '.env')
-  const keptEnv = fs.existsSync(envFile) ? fs.readFileSync(envFile) : null
+  const envFile = [BRIDGE, PREVIOUS].map((d) => path.join(d, 'server', '.env')).find((f) => fs.existsSync(f))
+  const keptEnv = envFile ? fs.readFileSync(envFile) : null
+  setAside()
   for (const part of PARTS) {
     const to = path.join(BRIDGE, part)
-    fs.rmSync(to, { recursive: true, force: true })
+    gone(to)
     fs.cpSync(path.join(source, part), to, {
       recursive: true,
       filter: (src) => !skipped(path.relative(source, src).split(path.sep).join('/')),
     })
   }
-  if (keptEnv) fs.writeFileSync(envFile, keptEnv, { mode: 0o600 })
+  if (keptEnv) fs.writeFileSync(path.join(BRIDGE, 'server', '.env'), keptEnv, { mode: 0o600 })
   fs.mkdirSync(path.join(BRIDGE, 'storage'), { recursive: true })
   // The coordinator's instructions name the folder they came from and the coordinator's own name.
   run(NODE, [path.join(BRIDGE, 'bin', 'localize.mjs')], { quiet: true })
@@ -548,7 +604,8 @@ async function start() {
 /** SessionStart: load the LaunchAgents again if they were unloaded (they restart themselves otherwise). */
 async function ensure() {
   const c = readConfig()
-  if (!c) return
+  // Mid-update there is no finished build to start (Windows, 2026-12-14: a new chat started it, and it stopped 3 times).
+  if (!c || installing()) return
   const look = readJson(UPDATES)?.lookedAt ?? 0
   const starter = path.join(BRIDGE, 'bin', 'auto-update.mjs')
   if (fs.existsSync(starter) && (Date.now() - look > 2 * LOOK_EVERY_MS || (Date.now() - look > LOOK_EVERY_BROKEN_MS && !(await healthy(`${localUrl()}/healthz`, 4000))))) {
@@ -701,15 +758,28 @@ async function install({ updating = false } = {}) {
     ;(await winService()).stop(config.label)
   }
   say(`Copying Underboss's code from ${source}`)
-  copyCode(source)
+  const keepOld = async () => {
+    if (!putBack() && !built(BRIDGE)) return
+    writeConfig(previous)
+    if (stoppedForUpdate) (await winService()).start(config.label)
+    console.log(`! Underboss ${previous.pluginVersion ?? ''} stays in place.`)
+  }
+  try {
+    copyCode(source)
+  } catch (e) {
+    await keepOld()
+    fail(`Copying the new code failed: ${e.message}`)
+  }
   say('Building Underboss (the first time takes a few minutes)…')
   const log = path.join(LOGS, 'build.log')
   fs.writeFileSync(log, `build ${new Date().toISOString()}\n`)
   if (!run(NODE, [path.join(BRIDGE, 'bin', 'build.mjs')], { log })) {
     const tail = fs.readFileSync(log, 'utf8').trim().split('\n').slice(-25).join('\n')
+    await keepOld()
     fail(`The build failed. Last lines of ${log}:\n${tail}`)
   }
   ok('built')
+  gone(PREVIOUS)
   // Speech models (end-of-turn and voice detection). Optional: Underboss works without them.
   for (const script of ['get-smart-turn.mjs', 'get-silero-vad.mjs']) {
     if (!run(NODE, [path.join(BRIDGE, 'bin', script)], { log })) console.log(`! ${script} failed (optional; see ${log})`)
@@ -771,11 +841,12 @@ function refreshPlugin(claude) {
   }
 }
 
-/** Is an install or update running right now? */
+/** Is an install or update running right now? (An old lock: the computer went off, and its process id may be another program's now.) */
 function installing() {
+  const lock = path.join(HOME, 'install.lock')
   try {
-    process.kill(Number(fs.readFileSync(path.join(HOME, 'install.lock'), 'utf8')), 0)
-    return true
+    process.kill(Number(fs.readFileSync(lock, 'utf8')), 0)
+    return Date.now() - fs.statSync(lock).mtimeMs < STUCK_INSTALL_MS
   } catch (e) {
     return e?.code === 'EPERM'
   }
@@ -800,7 +871,7 @@ const LOOK_EVERY_BROKEN_MS = 3_600_000
  * running bridge starts this in the background (bin/auto-update.mjs), and so does a new Claude chat when the last look
  * is old or Underboss isn't answering (`ensure`). A version that differs from the installed one is fetched and
  * installed with ITS manager, only while nobody is using Underboss. If it doesn't come up, the version that worked is
- * put back and that one is skipped until the next is out; the failure reaches underbossai.com like any other.
+ * put back and that one is skipped until the next is out (a build that failed left everything in place: three tries); the failure reaches underbossai.com like any other.
  * Then the plugin inside Claude is refreshed. Off: "autoUpdate": false in config.json, or UB_AUTO_UPDATE=off.
  */
 async function autoUpdate() {
@@ -822,7 +893,8 @@ async function autoUpdate() {
     newest = JSON.parse(gitOut(c.source, ['show', 'FETCH_HEAD:plugin/.claude-plugin/plugin.json'])).version
   } catch {}
   if (!newest) return note({ result: "couldn't read the newest version" })
-  if (newest !== c.pluginVersion && newest !== seen.skip) {
+  // Not built: an update that was cut off halfway (the computer went off); config.json already names the new version.
+  if ((newest !== c.pluginVersion && newest !== seen.skip) || !built(BRIDGE)) {
     const good = c.commit || gitOut(c.source, ['rev-parse', 'HEAD'])
     const manager = path.join(c.source, 'plugin', 'scripts', 'voice.mjs')
     const log = path.join(LOGS, 'update.log')
@@ -835,11 +907,16 @@ async function autoUpdate() {
     fs.mkdirSync(LOGS, { recursive: true })
     fs.appendFileSync(log, `--- ${new Date().toISOString()} ${c.pluginVersion} → ${newest}\n`)
     say(`Updating Underboss ${c.pluginVersion} → ${newest}…`)
-    if (await put('FETCH_HEAD')) note({ result: `updated to ${newest}`, updatedAt: Date.now(), from: c.pluginVersion, skip: undefined })
+    if (await put('FETCH_HEAD')) note({ result: `updated to ${newest}`, updatedAt: Date.now(), from: c.pluginVersion, skip: undefined, failed: undefined })
     else {
       fs.appendFileSync(log, `--- ${newest} didn't work; putting ${c.pluginVersion} back\n`)
-      const back = good ? await put(good) : false
-      note({ skip: newest, result: `${newest} didn't work; ${back ? `${c.pluginVersion} is back` : 'and the old one did not come back'}` })
+      // A build that failed left the old version in place (putBack); anything else: install the old one again.
+      const kept = readConfig()?.pluginVersion === c.pluginVersion && built(BRIDGE) && (await waitFor(() => healthy(`${localUrl()}/healthz`), 90))
+      if (kept && good) git(['reset', '-q', '--hard', good])
+      const back = kept || (good ? await put(good) : false)
+      // A failure that changed nothing (the network went away mid-build) is tried again at the next looks, three times in all.
+      const times = seen.failed?.version === newest ? seen.failed.times + 1 : 1
+      note({ failed: { version: newest, times }, skip: kept && times < 3 ? undefined : newest, result: `${newest} didn't work; ${back ? `${c.pluginVersion} is back` : 'and the old one did not come back'}` })
       say(`Automatic update from ${c.pluginVersion} to ${newest}`)
       fail(`${newest} didn't start here; ${back ? 'went back to the version that worked' : 'going back failed too'}`)
     }
