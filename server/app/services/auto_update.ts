@@ -4,18 +4,21 @@ import path from 'node:path'
 import { projectRoot } from '#services/paths'
 import coordinator from '#services/coordinator'
 import { handsFreeActive, presenceMode } from '#services/presence'
+import { otherVersion } from '#services/check_in'
 
 /**
  * Underboss updates itself (Menawer by voice, 2026-12-12: "make it update automatically, with nothing for the user to
  * do, including the bridge on the person's computer"). Only on a plugin install, i.e. when the folder above this
  * bridge holds a config.json naming it; a bridge set up by hand is never touched. This side only decides when to ask:
- * twice a day, when nobody has used Underboss for a few minutes. `bin/auto-update.mjs` then runs the plugin's manager
+ * when the hourly check-in heard of another version (services/check_in.ts), and twice a day anyway; always when nobody
+ * has used Underboss for a few minutes. `bin/auto-update.mjs` then runs the plugin's manager
  * outside this process (an update restarts the bridge), and the manager looks for a new version and installs it.
  */
 const TICK_MS = 60_000
 const FIRST_LOOK_MS = 10 * 60_000 // not right after a start: the person may be setting it up
 export const QUIET_MS = 5 * 60_000
 export const LOOK_EVERY_MS = 12 * 3_600_000
+export const LOOK_NEWS_MS = 50 * 60_000 // another version is out
 
 let lastUsedAt = Date.now()
 let askedAt = 0
@@ -29,8 +32,8 @@ const inUse = () => someoneThere() || coordinator.status.busy
 export const quiet = (now = Date.now()) => !inUse() && now - lastUsedAt >= QUIET_MS
 
 /** Is it time to look? `lookedAt` is the manager's last look (auto-update.json), `asked` our last ask. */
-export function dueToLook(t: { now: number; startedAt: number; lookedAt: number; askedAt: number }) {
-  return t.now - t.startedAt >= FIRST_LOOK_MS && t.now - t.lookedAt >= LOOK_EVERY_MS && t.now - t.askedAt >= 30 * 60_000
+export function dueToLook(t: { now: number; startedAt: number; lookedAt: number; askedAt: number; news?: boolean }) {
+  return t.now - t.startedAt >= FIRST_LOOK_MS && t.now - t.lookedAt >= (t.news ? LOOK_NEWS_MS : LOOK_EVERY_MS) && t.now - t.askedAt >= 30 * 60_000
 }
 
 const readJson = (file: string) => {
@@ -59,10 +62,14 @@ export function watchForUpdates() {
   setInterval(() => {
     const now = Date.now()
     if (inUse()) lastUsedAt = now
-    const lookedAt = Number(readJson(path.join(home, 'auto-update.json'))?.lookedAt) || 0
-    if (!quiet(now) || !dueToLook({ now, startedAt, lookedAt, askedAt })) return
+    const last = readJson(path.join(home, 'auto-update.json'))
+    const lookedAt = Number(last?.lookedAt) || 0
+    // One that didn't work here is skipped until the next is out.
+    const other = otherVersion()
+    const news = Boolean(other && other !== last?.skip)
+    if (!quiet(now) || !dueToLook({ now, startedAt, lookedAt, askedAt, news })) return
     askedAt = now
-    execFile(process.execPath, [path.join(root, 'bin', 'auto-update.mjs')], { windowsHide: true }, () => {})
+    execFile(process.execPath, [path.join(root, 'bin', 'auto-update.mjs'), ...(news ? ['--now'] : [])], { windowsHide: true }, () => {})
   }, TICK_MS).unref()
   return true
 }

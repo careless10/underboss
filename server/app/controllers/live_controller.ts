@@ -11,6 +11,7 @@ import { isSessionName } from '#services/session_name'
 import { SpeechError } from '#services/speech'
 import { listLines } from '#services/transcript'
 import env from '#start/env'
+import { appOpened } from '#services/check_in'
 
 export default class LiveController {
   /** POST /api/live/session { sdp, voice? } → { sessionId, sdp } (the SDP answer). */
@@ -62,6 +63,8 @@ export default class LiveController {
     }
     live.clientLog(request.input('sessionId') ? String(request.input('sessionId')) : undefined, event, detail)
     handsFreeLogged(event, detail) // Fake real-time is running (presence.ts)
+    // Which app this phone has, for the hourly check-in (services/check_in.ts).
+    if (event === 'voicemode.app_start') appOpened(detail.version, request.header('user-agent') ?? '')
     return { ok: true }
   }
 

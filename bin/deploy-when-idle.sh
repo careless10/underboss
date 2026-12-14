@@ -2,6 +2,8 @@
 # Build the current working tree and put it live without ever cutting a call.
 #   bin/deploy-when-idle.sh          (waits for calls to end)
 #   bin/deploy-when-idle.sh --now    (deploys at once and ends any open call; when he asks)
+#   bin/deploy-when-idle.sh --from <folder>   builds that copy of the code instead of this folder's (a release that
+#                                    leaves out work he hasn't approved yet); it goes live here the same way
 #
 # 1. Builds the web app and server in .staging/ (a scratch copy, gitignored), so the
 #    running bridge keeps serving from server/build until the swap.
@@ -15,23 +17,33 @@
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 STAGE="$ROOT/.staging"
+NOW=""; SRC="$ROOT"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --now) NOW=1 ;;
+    --from) SRC="$(cd "$2" && pwd)"; shift ;;
+    *) echo "unknown: $1"; exit 1 ;;
+  esac
+  shift
+done
 # VOICE_LABEL picks the LaunchAgent (and its log): local.voice-bridge-dev for the Voice Dev test bridge
 # (bin/dev.mjs deploy). Unset = his real bridge, as always.
 LABEL="${VOICE_LABEL:-local.voice-bridge}"
 LOG="$HOME/Library/Logs/$LABEL.log"
 PORT="$(sed -n 's/^PORT=\([0-9][0-9]*\)$/\1/p' "$ROOT/server/.env" 2>/dev/null | head -1)"; PORT="${PORT:-3333}" # the bridge's port (server/.env)
 
-echo "› staging a build in $STAGE"
+[ -f "$SRC/server/adonisrc.ts" ] && [ -f "$SRC/mobile/app.json" ] || { echo "no Voice code in $SRC"; exit 1; }
+echo "› staging a build of $SRC in $STAGE"
 mkdir -p "$STAGE"
 rsync -a --delete \
   --exclude node_modules --exclude .staging --exclude .git --exclude 'server/build' --exclude mobile \
   --exclude storage --exclude 'server/public' --exclude 'e2e/out' --exclude eval \
-  "$ROOT/" "$STAGE/"
+  "$SRC/" "$STAGE/"
 ln -sfn "$ROOT/server/node_modules" "$STAGE/server/node_modules"
 ln -sfn "$ROOT/web/node_modules" "$STAGE/web/node_modules"
 (cd "$STAGE/web" && npx vite build >/dev/null)
-# The phone app's web build, at /app/ (built from the live mobile/ folder, which isn't staged).
-bash "$ROOT/bin/build-mobile-web.sh" "$STAGE/server/public/app" >/dev/null
+# The phone app's web build, at /app/ (built from the mobile/ folder itself, which isn't staged).
+bash "$SRC/bin/build-mobile-web.sh" "$STAGE/server/public/app" >/dev/null
 (cd "$STAGE/server" && node ace build >/dev/null)
 (cd "$STAGE/server/build" && npm ci --omit=dev --no-audit --no-fund >/dev/null)
 echo "› build ready"
@@ -73,7 +85,7 @@ in_use() { # Voice mode, the app on screen, or a request being answered; a bridg
 }
 
 set +e
-if [ "$1" = "--now" ]; then
+if [ -n "$NOW" ]; then
   echo "$(date +%T) deploying now (asked for), even if a call is open"
 else
   while open_call || recent || in_use; do sleep 10; done

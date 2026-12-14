@@ -72,4 +72,22 @@ setTimeout(() => void coordinator.lookForOwn().catch(() => {}), 60_000).unref()
 setTimeout(() => {
   import('#services/auto_update').then((m) => m.watchForUpdates()).catch(() => {})
   import('#services/address_watch').then((m) => m.watchAddress()).catch(() => {})
+  import('#services/check_in').then((m) => m.startCheckIns()).catch(() => {}) // once an hour: which version runs here
 }, 5000).unref()
+
+// Claude's 5-hour and weekly limits, with a warning at 80% and 95% (services/claude_limits.ts).
+setTimeout(() => {
+  Promise.all([import('#services/claude_limits'), import('#services/push'), import('#services/auto_update')])
+    .then(([m, push, use]) => {
+      m.wireLimits({ notify: (p) => push.notify(p, { always: true }) })
+      m.watchLimits(use.someoneThere)
+    })
+    .catch(() => {})
+}, 6000).unref()
+
+// "Report a problem" from someone's phone reaches him through his own bridge (services/report_watch.ts).
+setTimeout(() => {
+  Promise.all([import('#services/report_watch'), import('#services/push')])
+    .then(([m, push]) => m.watchReports({ notify: (p) => push.notify(p, { always: true }), tell: (text) => coordinator.note(text) }))
+    .catch(() => {})
+}, 6000).unref()

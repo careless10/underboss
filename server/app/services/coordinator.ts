@@ -2,6 +2,7 @@ import { spokenWordsRule } from '#services/spoken_words'
 import { OWNER, personalize, userName } from '#services/user_name'
 import { featureNotes } from '#services/features'
 import { NEWS, chatName, chatNotes } from '#services/chat_names'
+import { heardLimits } from '#services/claude_limits'
 import restaurants, { restaurantNotes } from '#services/restaurants'
 import whatsapp, { draftChoices, whatsappNotes } from '#services/whatsapp'
 import { aboutThem, isOwner, phoneWords, profileStamp, writingRule } from '#services/profile'
@@ -702,6 +703,9 @@ class Coordinator {
           logger.info({ tool: msg.tool_name, reason: msg.message }, 'coordinator: tool denied')
         }
         return
+
+      case 'rate_limit_event': // how much of the Claude subscription's limits is used (services/claude_limits.ts)
+        return heardLimits(msg.rate_limit_info)
 
       case 'command_lifecycle':
         if (msg.command_uuid === this.#compactId) {

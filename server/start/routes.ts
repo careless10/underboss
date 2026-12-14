@@ -238,6 +238,16 @@ router
           const n = Math.min(120, Math.max(1, Number(request.input('days')) || 28))
           return { days: usageDays(n), since: usageSince() }
         })
+        // Claude's 5-hour and weekly limits (services/claude_limits.ts). What is known comes at once; `fresh=1` waits for
+        // Claude's own answer (about 7 s) unless the last one is under a minute old.
+        router.get('claude-limits', async ({ request }) => {
+          const { askLimits, currentLimits } = await import('#services/claude_limits')
+          if (request.input('fresh')) return askLimits(60_000)
+          const now = currentLimits()
+          // Never asked yet (just updated): the app hears it by the `claude.limits` event.
+          if (now.available === null) void askLimits().catch(() => {})
+          return now
+        })
         // The phone's debug sheet (Live screen, bug button, 2026-12-02): the bridge's last minutes of log,
         // newest first, and what it's doing now (services/debug_log.ts).
         router.get('debug/recent', async ({ request }) => {
@@ -247,7 +257,9 @@ router
           const minutes = Math.min(60, Math.max(1, Number(request.input('minutes')) || 10))
           const limit = Math.min(500, Math.max(10, Number(request.input('limit')) || 200))
           const c = coordinator.status
-          const now = { at: Date.now(), coordinator: { status: c.status, busy: c.busy, queued: c.queued }, presence: presenceMode(), handsFree: handsFreeActive() }
+          const { installedVersion } = await import('#services/features')
+          // version, platform: for "Report a problem" in the app (mobile/src/lib/problemReport.ts)
+          const now = { at: Date.now(), coordinator: { status: c.status, busy: c.busy, queued: c.queued }, presence: presenceMode(), handsFree: handsFreeActive(), version: installedVersion(), platform: `${process.platform}-${process.arch}` }
           try {
             return { now, lines: await recentLines(minutes, limit) }
           } catch (error) {

@@ -91,10 +91,41 @@ function failure(r: Result): Result {
   return { status: r.status >= 400 && r.status < 500 ? r.status : 502, body: { error: String(r.body.error ?? 'failed'), message } }
 }
 
+/** A member's computer speaks to underbossai.com with its own token; null when it has none (Menawer's own bridge). */
+export async function memberCall(p: string, body: object): Promise<Result | null> {
+  const link = await underbossLink()
+  return link?.kind === 'member' ? ask(link, 'POST', p, body) : null
+}
+
+export type PhoneReport = { id: number; at: number; kind: string; message: string; account_name: string | null }
+/** Reports after `since`, for the owner's own bridge only (services/report_watch.ts); null when it can't ask. */
+export async function ownerReports(since: number): Promise<PhoneReport[] | null> {
+  const link = await underbossLink()
+  if (link?.kind !== 'owner') return null
+  const r = await ask(link, 'GET', `/admin/reports?since=${Math.max(0, Math.floor(since))}&limit=200`)
+  return r.status === 200 && Array.isArray(r.body.reports) ? (r.body.reports as PhoneReport[]) : null
+}
+
 const base = (l: Link) => (l.kind === 'owner' ? '/admin' : '/api/me')
 
 /** Someone this person invited: `at` is when they joined, or when the newest waiting invite was made. */
-export type Invited = { name: string | null; joined: boolean; at: number }
+export type Invited = { name: string | null; joined: boolean; at: number; runs?: string | null }
+
+/** What a member's computer said in its last hourly check-in (underbossai.com /admin/state, owner only). */
+type Computer = { version: string; platform: string | null; app: string | null; at: number }
+type Person = { name: string | null; status?: string; computers?: Computer[] }
+const OS: Record<string, string> = { win32: 'Windows', darwin: 'Mac' }
+/** "0.6.28 on Windows, iPhone 1.0 (126.2)" for the newest word of anyone with this name. */
+export function runsWhat(name: string | null, people: Person[]): string | null {
+  const key = keyOf(name)
+  const last = people
+    .filter((p) => key && keyOf(p.name) === key)
+    .flatMap((p) => p.computers ?? [])
+    .sort((a, b) => b.at - a.at)[0]
+  if (!last) return null
+  const os = OS[last.platform?.split('-')[0] ?? '']
+  return [`${last.version}${os ? ` on ${os}` : ''}`, last.app].filter(Boolean).join(', ')
+}
 
 // The names our own tests use on the live server. They're invites of the owner, but nobody he invited.
 const TESTS = new Set(['setup test', 'payment check'])
@@ -129,6 +160,7 @@ export async function invitesState(root?: string): Promise<Result> {
   if (r.status !== 200) return failure(r)
   const me = (r.body.me ?? {}) as Record<string, unknown>
   const all = (Array.isArray(r.body.invites) ? r.body.invites : []) as Invite[]
+  const people = (Array.isArray(r.body.people) ? r.body.people : []) as Person[]
   const invites = link.kind === 'owner' ? all.filter((i) => !TESTS.has(keyOf(nameOf(i)))) : all
   return {
     status: 200,
@@ -139,7 +171,10 @@ export async function invitesState(root?: string): Promise<Result> {
       invitesLeft: typeof me.invitesLeft === 'number' ? me.invitesLeft : null,
       allowance: typeof me.allowance === 'number' ? me.allowance : null,
       invites: invites.map(pick).sort((a, b) => b.createdAt - a.createdAt),
-      invited: invitedPeople(invites),
+      invited: invitedPeople(invites).map((p) => {
+        const runs = p.joined && link.kind === 'owner' ? runsWhat(p.name, people) : null
+        return runs ? { ...p, runs } : p
+      }),
     },
   }
 }

@@ -92,6 +92,7 @@ export type HubEventBody =
   | { type: 'reminders'; pending: number }
   /** A paid relay's balance changed (docs/relay-billing-plan.md 7.1): micro-dollars, for the app's "call time left". */
   | { type: 'account.balance'; micro: number }
+  | { type: 'claude.limits'; available: boolean | null; at: number | null; limits: { kind: string; percent: number; resetsAt: number | null; scope: string | null }[] }
   /**
    * Directions, a link or a browser step for the phone running Fake real-time (no Live call to carry
    * it; services/phone_actions.ts). Only that device acts on it, once per id.
