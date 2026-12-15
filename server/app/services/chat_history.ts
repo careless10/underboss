@@ -39,7 +39,7 @@ function makesEntry(e: ChatEvent): boolean {
       return false
   }
 }
-const kept = (e: ChatEvent) => makesEntry(e) || e.type === 'turn.spoken' || e.type === 'turn.tag'
+const kept = (e: ChatEvent) => makesEntry(e) || e.type === 'turn.spoken' || e.type === 'turn.settled' || e.type === 'turn.tag'
 
 /** The history after `events` (tests, and catching up with the hub): only Chat's events, the last CHAT_KEEP entries. */
 export function chatHistoryFrom(events: ChatEvent[], start: ChatEvent[] = []): ChatEvent[] {

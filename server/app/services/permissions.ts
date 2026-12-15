@@ -5,6 +5,7 @@ import hub from '#services/event_hub'
 import { explainWithin, generic, plainNow, wantsLine, type Plain, type PlainRequest } from '#services/plain_words'
 import { userName } from '#services/user_name'
 import { notify } from '#services/push'
+import { called } from '#services/shown_names'
 import { fullAction } from '#services/denials'
 
 /**
@@ -123,7 +124,7 @@ export function createAsk(input: Record<string, any>, session: string, waitSecon
   pending.set(id, p)
   logger.info({ id, session: p.session, tool, summary: summary.slice(0, 80) }, 'permissions: asked')
   hub.publish({ type: 'permission.asked', ask: publicAsk(p) })
-  if (isQuestion) notify({ title: `${p.session} has a question`, body: summary || tool, tag: `permission-${id}` }).catch(() => {})
+  if (isQuestion) notify({ title: `${called(p.session)} has a question`, body: summary || tool, tag: `permission-${id}` }).catch(() => {})
   else void sayPlainly(p, request)
   return publicAsk(p)
 }
@@ -137,7 +138,7 @@ async function sayPlainly(p: Pending, request: PlainRequest) {
     p.line = wantsLine(plain)
     hub.publish({ type: 'permission.plain', id: p.id, plain, line: p.line })
   }
-  notify({ title: `${p.session} needs your OK`, body: [p.line, plain?.risk].filter(Boolean).join('\n'), tag: `permission-${p.id}` }).catch(() => {})
+  notify({ title: `${called(p.session)} needs your OK`, body: [p.line, plain?.risk].filter(Boolean).join('\n'), tag: `permission-${p.id}` }).catch(() => {})
 }
 
 /**

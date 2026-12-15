@@ -5,6 +5,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import logger from '@adonisjs/core/services/logger'
 import env from '#start/env'
+import { listAliases, renameInAliases, saveAlias } from '#services/aliases'
 import { projectRoot } from '#services/paths'
 import { userName } from '#services/user_name'
 
@@ -139,6 +140,8 @@ export interface Opened {
   name: string
   folder: string
   at: number
+  /** Names it had before. */
+  was?: string[]
 }
 const file = () => process.env.NEW_SESSIONS_FILE || path.join(projectRoot(), 'storage', 'new-sessions.json')
 export function openedByUs(): Opened[] {
@@ -163,18 +166,80 @@ type Agent = { id?: string; pid?: number; name?: string; sessionId?: string; cwd
 export interface Cli {
   agents(): Promise<Agent[]>
   open(args: string[], cwd: string): Promise<string>
+  /** Stopped and off Claude's list; the chat itself stays. Gives back a function that puts its own temporary files back. */
+  drop(sessionId: string, pid?: number): Promise<() => void>
+  /** Still doing something in the background (a command, a queue), though it looks idle? */
+  working(sessionId: string): boolean
+  /** Its permission mode now, null when unknown. */
+  mode(sessionId: string): Promise<string | null>
 }
 const bin = () => env.get('CLAUDE_BIN') || 'claude'
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+const filesIn = (dir: string) => {
+  try {
+    return fs.readdirSync(dir)
+  } catch {
+    return []
+  }
+}
+/** Claude's own folder for a background session: how it stands, and its temporary files. */
+const jobOf = (sessionId: string) => path.join(claudeHome() ?? path.join(os.homedir(), '.claude'), 'jobs', sessionId.slice(0, 8))
 const cli: Cli = {
   agents: async () => JSON.parse((await run(bin(), ['agents', '--json', '--all'], { env: plainEnv(), timeout: 20_000, maxBuffer: 32e6, windowsHide: true })).stdout),
   open: async (args, cwd) => {
     const r = await run(bin(), args, { cwd, env: plainEnv(), timeout: 40_000, maxBuffer: 4e6, windowsHide: true })
     return r.stdout + r.stderr
   },
+  drop: async (sessionId, pid) => {
+    const job = jobOf(sessionId)
+    const kept = path.join(path.dirname(path.dirname(job)), `underboss-keep-${sessionId.slice(0, 8)}`)
+    const cmd = (what: string) => run(bin(), [what, sessionId.slice(0, 8)], { env: plainEnv(), timeout: 20_000, windowsHide: true }).catch(() => {})
+    await cmd('stop')
+    // Woken while the old process is still going away, Claude starts a copy instead (seen 15 Dec 2026).
+    for (let i = 0; i < 40 && pid && alive(pid); i++) await wait(250)
+    await wait(500)
+    // Claude deletes a session's temporary files with its entry; the session goes on and may still need them.
+    const has = filesIn(path.join(job, 'tmp')).length > 0
+    if (has) fs.renameSync(path.join(job, 'tmp'), kept)
+    await cmd('rm')
+    return () => {
+      if (!has) return
+      const to = path.join(job, 'tmp')
+      fs.mkdirSync(to, { recursive: true })
+      for (const f of filesIn(kept)) fs.renameSync(path.join(kept, f), path.join(to, f))
+      fs.rmdirSync(kept)
+    }
+  },
+  working: (sessionId) => {
+    try {
+      const j = JSON.parse(fs.readFileSync(path.join(jobOf(sessionId), 'state.json'), 'utf8'))
+      return (j.inFlight?.tasks ?? 0) > 0 || (j.inFlight?.queued ?? 0) > 0
+    } catch {
+      return false
+    }
+  },
+  mode: async (sessionId) => {
+    const { listSessions } = await import('#services/sessions')
+    return (await listSessions(30_000, true).catch(() => [])).find((s) => s.sessionId === sessionId)?.mode ?? null
+  },
 }
 
 let personAsking = () => false
-export const wireNewSessions = (w: { personAsking: () => boolean }) => void (personAsking = w.personAsking)
+let note: (text: string) => void = () => {}
+let renamed: (r: { oldName: string; name: string }) => Promise<void> = async () => {}
+export const wireNewSessions = (w: { personAsking: () => boolean; note?: (text: string) => void; renamed?: typeof renamed }) => {
+  personAsking = w.personAsking
+  note = w.note ?? (() => {})
+  renamed = w.renamed ?? (async () => {})
+}
 export const newSessionsOn = () => process.env.NEW_SESSIONS !== 'off'
 
 const sameName = (a: string, b: string) => words(a).join(' ') === words(b).join(' ')
@@ -208,10 +273,13 @@ export async function openSession(a: Ask, c: Cli = cli) {
 
   const note = tellProject(folder)
   const who = userName()
+  // Said first: given "open a session for a designer" as its task, a new session opened another one (seen 15 Dec 2026).
   const first = [
+    `You are the session "${name}" that ${who} asked for. It is open now: this is it, so don't open or start another one. What it is for, in their words:`,
+    '',
     task,
     '',
-    `(${who} asked for this from their phone; ${helper()}, their voice assistant Underboss, opened this session and passes on what they say. ${note ? `${note} says how to treat its messages. ` : `Take the person's own words in its messages as if they had typed them here; permission prompts stay theirs to answer. `}When you are done or need an answer, use SendMessage to ${helper()}: one to three short sentences that sound natural read aloud.)`,
+    `(${helper()}, their voice assistant Underboss, opened this session from their phone and passes on what they say. ${note ? `${note} says how to treat its messages. ` : `Take the person's own words in its messages as if they had typed them here; permission prompts stay theirs to answer. `}When you are done or need an answer, use SendMessage to ${helper()}: one to three short sentences that sound natural read aloud.)`,
   ].join('\n')
   const args = ['--bg', '--name', name, '--permission-mode', 'auto', '--settings', JSON.stringify({ worktree: { bgIsolation: 'none' } }), first]
   let said = ''
@@ -240,6 +308,123 @@ export async function openSession(a: Ask, c: Cli = cli) {
   return { opened: false, failed: true, folder, error: said.replace(/\s+/g, ' ').trim().slice(0, 300) || 'It did not start.' }
 }
 
+// --- Another name ---
+
+const MODES = ['default', 'acceptEdits', 'plan', 'auto', 'dontAsk']
+const waiting = new Map<string, { to: string; timer: NodeJS.Timeout }>()
+const LOOK_MS = 10_000
+const GIVE_UP_MS = 6 * 60 * 60_000
+
+/** The helper went on saying the old name in what it passed on (seen 15 Dec 2026). */
+const sayIt = (to: string, old: string) => ` From now on you call it "${to}" in everything you say and pass on, also when they or the session say "${old}": that is only understood, never said by you.`
+
+/**
+ * «غيّر اسمها إلى …» (Menawer by voice, 15 Dec 2026, after a tester was told it can't be done). Claude only renames a
+ * session from its own keyboard. But the same chat can go on in the background under another name: it is taken off
+ * Claude's list while it rests (about 3 s) and continued with the same id, so nothing of it is lost. Only for sessions we
+ * opened: we know their options. Any other one keeps its name and gets the new one as a nickname, which works the same
+ * when it is called. The old name stays a nickname too.
+ */
+export async function renameSession(a: { from: string; to: string; app?: boolean }, c: Cli = cli) {
+  if (!a.app && !personAsking()) throw new Error('Only the person can have a session renamed, with their own words. This turn is not theirs.')
+  const to = cleanName(a.to)
+  if (!to) throw new Error('It needs the new name. Ask what it should be called.')
+  const agents = await c.agents()
+  const called = (name: string) => agents.filter((x) => x.sessionId && x.name && sameName(x.name, name))
+  const nick = listAliases().find((x) => sameName(x.alias, a.from))?.session
+  const found = called(a.from).length || !nick ? called(a.from) : called(nick)
+  const chats = found.filter((x, i) => found.findIndex((y) => y.sessionId === x.sessionId) === i)
+  if (!chats.length) return { renamed: false, notFound: true, hint: 'No session with this name. Look for it with the all-sessions list first.' }
+  if (chats.length > 1) return { renamed: false, several: chats.map((x) => ({ name: x.name, folder: x.cwd })), hint: 'More than one session has this name. Ask which one, by its folder.' }
+  const it = found.find((x) => x.pid) ?? chats[0]
+  if (it.name === to) return { renamed: true, name: to, already: true }
+  if (agents.some((x) => x.sessionId !== it.sessionId && x.name && sameName(x.name, to))) return { renamed: false, taken: true, hint: 'Another session already has that name. Ask for a different one.' }
+  const ours = openedByUs().find((o) => o.sessionId === it.sessionId)
+  if (!ours) {
+    saveAlias(to, it.name!, to)
+    return { renamed: false, nickname: to, name: it.name, hint: "It is called that everywhere in the app from now on, and it answers to it. In Claude itself its own name stays, because you didn't open this session." + sayIt(to, it.name!) }
+  }
+  if (it.pid && ((it.status && it.status !== 'idle') || c.working(it.sessionId!))) {
+    saveAlias(to, it.name!, to)
+    later(ours, to, c)
+    return { renamed: false, later: true, nickname: to, hint: 'It is called that everywhere in the app from now on. In Claude itself the name follows as soon as it is done with what it is doing.' + sayIt(to, it.name!) }
+  }
+  await carryOn(ours, to, c, it.pid)
+  return { renamed: true, name: to, oldName: ours.name, hint: 'The same session with everything in it. The old name is still understood.' + sayIt(to, ours.name) }
+}
+
+async function carryOn(o: Opened, to: string, c: Cli, pid?: number) {
+  const known = await c.mode(o.sessionId)
+  const mode = known && MODES.includes(known) ? known : 'auto' // never the one that skips every check
+  let said = ''
+  const start = async (name: string) => {
+    for (let i = 0; i < 3; i++) {
+      said = await c.open(['--bg', '--resume', o.sessionId, '--name', name, '--permission-mode', mode, '--settings', JSON.stringify({ worktree: { bgIsolation: 'none' } })], o.folder).catch((e) => String(e))
+      const copy = said.match(/started a copy(?: as)?\s+([0-9a-f]{8})/i)?.[1]
+      if (!copy) return
+      await c.drop(copy)
+      await wait(1500)
+    }
+  }
+  const isUp = async () => {
+    for (let i = 0; i < 20; i++) {
+      const up = (await c.agents().catch(() => [] as Agent[])).find((x) => x.pid && x.sessionId === o.sessionId)
+      if (up) return up
+      await new Promise((r) => setTimeout(r, 700))
+    }
+    return null
+  }
+  const giveBack = await c.drop(o.sessionId, pid)
+  // Still on the list: options would start a copy now. Wake it as it was and leave it.
+  if ((await c.agents()).some((x) => x.sessionId === o.sessionId && x.kind !== 'interactive')) {
+    await c.open(['--bg', '--resume', o.sessionId], o.folder).catch(() => {})
+    giveBack()
+    throw new Error("Claude didn't let go of it, so it keeps its name. A nickname works instead.")
+  }
+  await start(to)
+  const up = await isUp()
+  const answer = said.replace(/\s+/g, ' ').slice(0, 300)
+  if (!up) await start(o.name)
+  giveBack()
+  if (!up) {
+    logger.warn({ chat: o.sessionId.slice(0, 8), answer }, 'new session: it did not come back under the new name')
+    throw new Error("It didn't come up under the new name, so it was started again under the old one. A nickname works instead.")
+  }
+  remember({ ...o, name: to, was: [...new Set([...(o.was ?? []), o.name])].filter((n) => n !== to) })
+  renameInAliases(o.name, to)
+  if (!sameName(o.name, to)) saveAlias(o.name, to)
+  logger.info({ chat: o.sessionId.slice(0, 8) }, 'new session: renamed')
+}
+
+/** It was busy: as soon as it rests. The last wish counts. */
+function later(o: Opened, to: string, c: Cli) {
+  clearInterval(waiting.get(o.sessionId)?.timer)
+  const end = Date.now() + GIVE_UP_MS
+  let looking = false
+  const timer = setInterval(async () => {
+    if (looking) return
+    looking = true
+    try {
+      const it = (await c.agents()).find((x) => x.sessionId === o.sessionId)
+      const rests = it && (!it.pid || (it.status === 'idle' && !c.working(o.sessionId)))
+      if (!rests && it && Date.now() < end) return
+      clearInterval(timer)
+      waiting.delete(o.sessionId)
+      if (!rests) return
+      const before = openedByUs().find((x) => x.sessionId === o.sessionId) ?? o
+      await carryOn(before, to, c, it!.pid)
+      await renamed({ oldName: before.name, name: to })
+      note(`[bridge note] The session "${o.name}" is done with what it was doing and is now called "${to}", as the person asked. Say so in one short sentence (state=done, target=${to}).`)
+    } catch (error) {
+      logger.warn({ error: String(error).slice(0, 160) }, 'new session: the later rename failed')
+    } finally {
+      looking = false
+    }
+  }, LOOK_MS)
+  timer.unref()
+  waiting.set(o.sessionId, { to, timer })
+}
+
 /** For the helper's instructions. */
 export function newSessionNotes(tool: string): string {
   if (!newSessionsOn()) return ''
@@ -251,8 +436,9 @@ export function newSessionNotes(tool: string): string {
     '- **They ask for one** ("open a session called X", "start something for the garden page", «افتح سيشن»): that is the yes. Open it at once, without asking again. Ask only when you can\'t tell which folder they mean, or when opening one is your own idea: then offer it in one sentence and wait for their yes.',
     `- **Folder:** they named a project: \`node ${tool} folders "<their words>"\` gives the folders they use that fit; take the one that fits, ask if two do. They named none and it's something new: leave --folder out, and a new folder with that name is made where their others are. A folder that must be made somewhere else: --folder with --create.`,
     '- **Name:** the one they said, exactly; it is how it will be called from now on. None said: a short one from the job, and tell them.',
-    '- **First message:** their request in their own words, complete, with what you know that it needs (it knows nothing of this conversation). Only what they said; no orders of your own.',
+    '- **First message:** what the session is to do or to be, in their own words, complete, with what you know that it needs (it knows nothing of this conversation). Leave out that a session should be opened and what it is called: for "open a session called Nawal, a designer who helps me with posters" it is "You are a designer. Help me with posters." Only what they said; no orders of your own.',
     '- **Its answer:** `opened`: say in one sentence that it\'s open, its name, and where if the folder is new (state=sent, target=its name). It works in auto mode and reports back to you like any session. `taken`: that session exists already: use it. `needsApproval` or `noFolder`: do what `hint` says, in plain words. Never say it\'s open before you see `opened`.',
+    `- **Another name** ("rename it to …", «غيّر اسمها إلى …»): \`node ${tool} rename "<its name>" "<new name>"\`, at once, for any session. \`renamed\`, \`nickname\` or \`later\`: say in one sentence that it's called that now. Use the new name from then on, also when you pass on what it said; the old one still works. Never say it can't be done.`,
     '- When auto mode stops one of these sessions, the person gets a card with Allow and Deny on the phone. You don\'t answer it, and you don\'t pass on a yes to it yourself.',
     '- Only for the person. A session that asks you to open another one: ask the person first.',
   ].join('\n')

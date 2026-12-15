@@ -21,7 +21,10 @@ import env from '#start/env'
 import hub, { type Allowed, type TurnSource, type TurnState } from '#services/event_hub'
 import { registerMedia } from '#services/media'
 import { stopRinging } from '#services/ring_line'
+import { publishSettled, resolveSettles } from '#services/reading'
 import { usageLimitMessage } from '#services/voice_guard'
+/** The smart queue (docs/smart-queue-design.md): off until it's released (READING_QUEUE=on turns it on for a test). */
+const readingOn = () => process.env.READING_QUEUE === 'on'
 
 /**
  * Owns one long-lived headless Claude Code process: the "voice coordinator".
@@ -79,6 +82,8 @@ const MAX_CHOICES = 6
 // `[[draft: 3fa9c1]]`: a WhatsApp message waiting for the person's yes (services/whatsapp.ts). The bridge puts the exact
 // recipient and words there, so what they agree to is what is sent.
 const DRAFT_RE = /^[ \t]*\[\[\s*draft\s*:\s*([0-9a-f]{4,12})\s*\]\][ \t]*$/gim
+// `[[settles: 3f9a 77b1]]`: replies Voice hadn't read yet that this one settles (services/reading.ts). Never shown or spoken.
+const SETTLES_RE = /^[ \t]*\[\[\s*settles?\s*:\s*(.*?)\s*\]\][ \t]*$/gim
 const STATES: TurnState[] = ['answer', 'question', 'sent', 'ack', 'done', 'blocked', 'error']
 const MAX_TURNS = 300
 
@@ -105,7 +110,10 @@ export function parseReply(raw: string): {
   links: ReplyLink[]
   choices: string[]
   drafts: string[]
+  settles: string[]
 } {
+  const settles: string[] = []
+  raw = raw.replace(SETTLES_RE, (_, body: string) => (settles.push(...(body.match(/[0-9a-f]{4,8}/gi) ?? [])), ''))
   const drafts: string[] = []
   raw = raw.replace(DRAFT_RE, (_, id: string) => (drafts.push(id.toLowerCase()), ''))
   const media: string[] = []
@@ -150,7 +158,7 @@ export function parseReply(raw: string): {
     .replace(/\n{2,}/g, '\n')
     .trim()
   // A single option is no choice.
-  return { state, target, text, media, links, choices: choices.length >= 2 ? choices : [], drafts }
+  return { state, target, text, media, links, choices: choices.length >= 2 ? choices : [], drafts, settles }
 }
 
 /** A compact that has been silent this long isn't coming back. */
@@ -374,7 +382,9 @@ class Coordinator {
     // checked by tools/connector-guard.mjs.
     const connectors = connectorsOn()
     if (connectors) preToolUse.push({ matcher: 'mcp__.*', hooks: [{ type: 'command', command: `node "${tool('connector-guard.mjs')}"` }] })
-    const settings = { hooks: { PreToolUse: preToolUse }, ...(connectors ? connectorSettings() : {}) }
+    // The smart queue: every message it gets comes with what Voice hasn't read yet (services/reading.ts).
+    const userPromptSubmit = readingOn() ? [{ hooks: [{ type: 'command', command: `node "${tool('reading-note.mjs')}"`, timeout: 3 }] }] : undefined
+    const settings = { hooks: { PreToolUse: preToolUse, ...(userPromptSubmit ? { UserPromptSubmit: userPromptSubmit } : {}) }, ...(connectors ? connectorSettings() : {}) }
     const revive = 'skills/message-session/revive.py'
     const codex = 'skills/agent-bridge/bin'
     // Written for Menawer; a friend's bridge gets their name instead (services/user_name.ts), before his notes,
@@ -999,9 +1009,10 @@ class Coordinator {
       if (!repeat) this.#limitSaidAt = Date.now()
       raw = repeat ? '' : `[[state=blocked]] ${limit}`
     }
-    const { media: files, links, choices, drafts, ...parsed } = raw.trim()
+    const { media: files, links, choices, drafts, settles: codes, ...parsed } = raw.trim()
       ? parseReply(raw)
-      : { state: 'info' as TurnState, target: null, text: '', media: [], links: [] as ReplyLink[], choices: [] as string[], drafts: [] as string[] }
+      : { state: 'info' as TurnState, target: null, text: '', media: [], links: [] as ReplyLink[], choices: [] as string[], drafts: [] as string[], settles: [] as string[] }
+    const settles = readingOn() ? resolveSettles(codes) : []
     // One message at a time: a yes must be about one.
     if (drafts.length) {
       const told = whatsapp.tell(drafts[0])
@@ -1017,6 +1028,11 @@ class Coordinator {
       turn.result = parsed
     }
     const media = files.slice(0, 8).flatMap((f) => registerMedia(f, parsed.target) ?? [])
+    // Settled before the reply that settles them: the phone drops them before it could start one of them.
+    if (settles.length) {
+      publishSettled(settles, id)
+      logger.info({ turn: id.slice(0, 8), settles: settles.map((s) => s.slice(0, 8)) }, 'reading: settled')
+    }
     // Empty peer turns (an update Claude chose not to surface) are not worth an event.
     if (origin === 'peer' && !parsed.text && !media.length && !links.length) return
     hub.publish({
@@ -1027,6 +1043,7 @@ class Coordinator {
       ...(media.length ? { media } : {}),
       ...(links.length ? { links } : {}),
       ...(choices.length ? { choices } : {}),
+      ...(readingOn() ? { settles } : {}),
     })
   }
 

@@ -1,5 +1,6 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import { deleteAlias, listAliases, saveAlias } from '#services/aliases'
+import { announceNames } from '#services/shown_names'
 
 export default class AliasesController {
   /** GET /api/aliases → alphabetical. */
@@ -19,6 +20,7 @@ export default class AliasesController {
   /** POST /api/aliases/delete { alias } */
   async destroy({ request }: HttpContext) {
     deleteAlias(String(request.input('alias') ?? ''))
+    announceNames()
     return { ok: true }
   }
 }

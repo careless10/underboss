@@ -4,6 +4,7 @@ import { allowDenial } from '#services/allow_flow'
 import type { Denial } from '#services/denials'
 import { createDirectAsk, finish, listAsks } from '#services/permissions'
 import { openedByUs } from '#services/new_session'
+import { called } from '#services/shown_names'
 import type { Plain } from '#services/plain_words'
 
 /**
@@ -35,7 +36,7 @@ export function askAbout(d: Denial, line: string, plain: Plain | null): boolean 
     plain,
     stopped: true,
     waitMs: WAIT_MS,
-    notice: { title: `${d.session} was stopped`, body: [line, plain?.risk].filter(Boolean).join('\n') },
+    notice: { title: `${called(d.session)} was stopped`, body: [line, plain?.risk].filter(Boolean).join('\n') },
     onAnswer: (a) => {
       up.delete(key)
       if (a.decision === 'deny') return said(d, line)

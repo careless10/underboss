@@ -82,6 +82,17 @@ router
           const heard = request.input('heard')
           return { status: markSpoken(params.id, status, via, typeof heard === 'boolean' ? heard : undefined) }
         })
+        // The smart queue after a break (services/reading.ts): the news Voice would read one by one, in a sentence or two.
+        router.post('reading/catch-up', async ({ request, response }) => {
+          const { catchUpNote } = await import('#services/reading')
+          const { default: coordinator } = await import('#services/coordinator')
+          const ids = request.input('ids')
+          if (!Array.isArray(ids) || ids.length > 40 || !ids.every((x) => typeof x === 'string' && /^[0-9a-f-]{36}$/i.test(x))) return response.badRequest({ error: 'ids must be up to 40 turn ids' })
+          const note = catchUpNote(ids)
+          if (!note) return { asked: false }
+          coordinator.note(note)
+          return { asked: true }
+        })
         router.post('interrupt', [TurnsController, 'interrupt'])
         router.post('tts', [SpeechController, 'tts'])
         // Pre-recorded quick replies were removed on 2026-12-04 (Menawer: the written line + voice is better;
@@ -199,6 +210,21 @@ router
         })
         router.delete('reminders/:id', [RemindersController, 'destroy']).where('id', /^[0-9a-f-]{36}$/)
         router.post('reminders/:id/scheduled', [RemindersController, 'scheduled']).where('id', /^[0-9a-f-]{36}$/)
+        // What sessions are called on the screens, and another name for one (services/shown_names.ts, new_session.ts).
+        router.get('names', async () => ({ names: (await import('#services/shown_names')).shownNames() }))
+        router.post('sessions/rename', async ({ request, response }) => {
+          const { renameSession } = await import('#services/new_session')
+          try {
+            const r = await renameSession({ from: String(request.input('name') ?? ''), to: String(request.input('to') ?? ''), app: true })
+            if ('taken' in r) return response.conflict({ error: 'Another session already has this name.' })
+            if ('several' in r) return response.conflict({ error: 'More than one session has this name. Ask Underboss to rename it and say which folder.' })
+            if ('notFound' in r) return response.notFound({ error: 'This session is not there any more.' })
+            await (await import('#services/shown_names')).afterRename(r)
+            return { ok: true, name: 'name' in r ? r.name : undefined }
+          } catch (e) {
+            return response.conflict({ error: (e as Error).message })
+          }
+        })
         router.get('aliases', [AliasesController, 'index'])
         router.post('aliases', [AliasesController, 'save'])
         router.post('aliases/delete', [AliasesController, 'destroy'])
@@ -474,12 +500,21 @@ router.post('/local/whatsapp/chats', async ({ request, response }) => {
 // The helper opens a new Claude session for the person (services/new_session.ts; `node tools/new-session.mjs`).
 router.post('/local/new-session', async ({ request, response }) => {
   if (!isLocal(request)) return response.forbidden({ error: 'Local only' })
-  const { findFolders, knownFolders, newSessionsOn, openSession, usualPlace } = await import('#services/new_session')
+  const { findFolders, knownFolders, newSessionsOn, openSession, renameSession, usualPlace } = await import('#services/new_session')
   if (!newSessionsOn()) return response.notFound({ error: 'Opening sessions is switched off on this computer.' })
   const text = (k: string) => String(request.input(k) ?? '')
   if (request.input('op') === 'folders') {
     const known = knownFolders()
     return { folders: findFolders(text('words'), known), newOnesGoIn: usualPlace(known) }
+  }
+  if (request.input('op') === 'rename') {
+    try {
+      const r = await renameSession({ from: text('from'), to: text('to') })
+      await (await import('#services/shown_names')).afterRename(r)
+      return r
+    } catch (e) {
+      return response.status(409).send({ error: (e as Error).message })
+    }
   }
   return openSession({ name: text('name'), folder: text('folder'), create: request.input('create') === true, task: text('task') }).catch((e) => response.status(409).send({ error: e.message }))
 })
@@ -512,6 +547,13 @@ router.post('/local/restaurants', async ({ request, response }) => {
   } catch (e) {
     return response.status(409).send({ error: (e as Error).message })
   }
+})
+
+// The smart queue (services/reading.ts): the helper's hook asks what Voice hasn't read yet.
+router.get('/local/reading-note', async ({ request, response }) => {
+  if (!isLocal(request)) return response.forbidden({ error: 'Local only' })
+  const { readingNote } = await import('#services/reading')
+  return { note: readingNote() }
 })
 
 // The recent replies he didn't hear (`node tools/unheard.mjs read|count [--hours N]`, services/unheard.ts). `read`: the

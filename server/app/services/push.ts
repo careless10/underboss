@@ -12,6 +12,7 @@ import { handsFreeActive, presenceMode, setVisible, voiceLeaving, whileLeaving }
 import { spokenStatus } from '#services/spoken'
 import { canRingPhones, notifyPhones, ringPhones } from '#services/ring_line'
 import { classify } from '#services/queue'
+import { called } from '#services/shown_names'
 
 /**
  * Web Push to the installed app (iPhone Home Screen / Mac Dock), so Menawer can hang up
@@ -351,7 +352,7 @@ export async function notify(payload: { title: string; body: string; tag?: strin
   return sent
 }
 
-const pretty = (name: string | null) => (name ? name.replace(/-/g, ' ').replace(/^\w/, (c) => c.toUpperCase()) : 'Underboss')
+const pretty = (name: string | null) => (name ? called(name).replace(/-/g, ' ').replace(/^\w/, (c) => c.toUpperCase()) : 'Underboss')
 const STATE: Record<string, string> = { done: 'Done', blocked: 'Needs you', question: 'Question', error: 'Problem', ack: 'Started', answer: 'Answer', sent: 'Sent' }
 
 hub.on('event', (e: HubEvent) => {

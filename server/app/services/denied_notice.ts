@@ -2,6 +2,7 @@ import { plainSoon } from '#services/allow_flow'
 import { listDenials } from '#services/denials'
 import { generic, plainLanguage, wantsLine } from '#services/plain_words'
 import { notify } from '#services/push'
+import { called } from '#services/shown_names'
 import { askAbout, forCard } from '#services/stopped_card'
 
 /**
@@ -18,5 +19,5 @@ export async function tellDenied(id: string) {
   if (forCard(d) && askAbout(d, line, plain)) return
   const then =
     d.rule.kind === 'hard' ? '' : plainLanguage().startsWith('ar') ? 'السماح لها من Permissions في Underboss.' : 'You can allow it in Underboss, under Permissions.'
-  await notify({ title: `${d.session} was stopped`, body: [line, then].filter(Boolean).join('\n'), tag: 'blocked' }).catch(() => {})
+  await notify({ title: `${called(d.session)} was stopped`, body: [line, then].filter(Boolean).join('\n'), tag: 'blocked' }).catch(() => {})
 }

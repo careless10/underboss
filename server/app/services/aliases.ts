@@ -12,6 +12,8 @@ export interface Alias {
   alias: string
   session: string
   updatedAt: number
+  /** The person's main name for it, as they wrote it: shown instead of its own (services/shown_names.ts). */
+  shown?: string
 }
 
 const file = () => process.env.ALIASES_FILE || path.join(projectRoot(), 'storage', 'aliases.json')
@@ -33,14 +35,15 @@ function write(aliases: Alias[]) {
   fs.renameSync(tmp, file())
 }
 
-/** Create or repoint an alias. An alias names exactly one session. */
-export function saveAlias(alias: string, session: string): Alias {
+/** Create or repoint an alias. An alias names exactly one session. `shown`: it's the main name on the screens from now on. */
+export function saveAlias(alias: string, session: string, shown?: string): Alias {
   alias = clean(alias).slice(0, 60)
   session = session.trim().slice(0, 120)
   if (!alias || !session) throw new Error('An alias needs a name and a session')
-  if (clean(session) === alias) throw new Error('That alias is the session\'s own name')
-  const saved: Alias = { alias, session, updatedAt: Date.now() }
-  write([...listAliases().filter((a) => a.alias !== alias), saved])
+  if (!shown && clean(session) === alias) throw new Error('That alias is the session\'s own name')
+  const saved: Alias = { alias, session, updatedAt: Date.now(), ...(shown ? { shown } : {}) }
+  const others = listAliases().filter((a) => a.alias !== alias)
+  write([...(shown ? others.map((a) => (a.session === session && a.shown ? { alias: a.alias, session, updatedAt: a.updatedAt } : a)) : others), saved])
   return saved
 }
 

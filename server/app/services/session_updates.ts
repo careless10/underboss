@@ -6,9 +6,11 @@ import { spokenStatus } from '#services/spoken'
 export const UPDATES_MAX = 20
 
 type Completed = Extract<HubEvent, { type: 'turn.completed' }>
-type Wanted = Completed | Extract<HubEvent, { type: 'phone.action' }>
+type Wanted = Completed | Extract<HubEvent, { type: 'phone.action' }> | Extract<HubEvent, { type: 'turn.settled' }>
 const isPeer = (e: HubEvent): e is Completed => e.type === 'turn.completed' && e.origin === 'peer'
-const isWanted = (e: HubEvent): e is Wanted => isPeer(e) || e.type === 'phone.action'
+// turn.settled: the smart queue's "don't read this one" (services/reading.ts), so a phone whose stream died hears of it too.
+const isWanted = (e: HubEvent): e is Wanted => isPeer(e) || e.type === 'phone.action' || e.type === 'turn.settled'
+const key = (e: Wanted) => `${e.type}:${e.id}`
 
 /**
  * What GET /api/updates answers Fake real-time's poll with: session updates (a session's own
@@ -22,8 +24,8 @@ const isWanted = (e: HubEvent): e is Wanted => isPeer(e) || e.type === 'phone.ac
  */
 export function sessionUpdatesSince(since: number, live: HubEvent[] = hub.since(0), kept: HubEvent[] = chatHistory()) {
   const byId = new Map<string, Wanted>()
-  for (const e of kept) if (isPeer(e) && e.at >= since) byId.set(e.id, e)
-  for (const e of live) if (isWanted(e) && e.at >= since) byId.set(e.id, e) // the hub's own copy wins
+  for (const e of kept) if ((isPeer(e) || e.type === 'turn.settled') && e.at >= since) byId.set(key(e), e)
+  for (const e of live) if (isWanted(e) && e.at >= since) byId.set(key(e), e) // the hub's own copy wins
   const events = [...byId.values()].sort((a, b) => a.at - b.at).slice(-UPDATES_MAX)
   const read = new Set<string>()
   for (const e of [...kept, ...live]) if (e.type === 'turn.spoken') read.add(e.id)

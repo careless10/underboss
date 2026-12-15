@@ -3,8 +3,10 @@
 // unless the person themselves is being answered.
 //
 // Usage: node tools/new-session.mjs folders ["words"]
+//        node tools/new-session.mjs rename "<its name>" "<new name>"
 //        node tools/new-session.mjs open "<name>" [--folder "<full path>"] [--create] --task "<first message>"
 // Prints one JSON line. folders: {"ok":true,"folders":[{"name","folder"}],"newOnesGoIn":"…"}
+//   rename: {"ok":true,"renamed":true,"name"} | {"renamed":false,"later":true} | {"renamed":false,"nickname":"…"} | {"taken"|"several"|"notFound"…,"hint"}
 //   open: {"ok":true,"opened":true,"name","folder","newFolder"} | {"opened":false,"taken"|"noFolder"|"needsApproval"|"failed":true,"hint"}
 import fs from 'node:fs'
 import path from 'node:path'
@@ -15,13 +17,16 @@ const out = (o, ok = true) => {
   process.stdout.write(JSON.stringify(o) + '\n')
   process.exit(ok ? 0 : 1)
 }
-const usage = () => out({ ok: false, error: 'Usage: new-session.mjs folders ["words"] | open "<name>" [--folder "<full path>"] [--create] --task "<first message>"' }, false)
+const usage = () => out({ ok: false, error: 'Usage: new-session.mjs folders ["words"] | rename "<its name>" "<new name>" | open "<name>" [--folder "<full path>"] [--create] --task "<first message>"' }, false)
 const args = process.argv.slice(2)
 const op = args.shift()
 const body = { op }
 if (op === 'folders') {
   if (args.length > 1) usage()
   body.words = args[0] ?? ''
+} else if (op === 'rename') {
+  if (args.length !== 2) usage()
+  ;[body.from, body.to] = args
 } else if (op === 'open') {
   while (args.length) {
     const a = args.shift()

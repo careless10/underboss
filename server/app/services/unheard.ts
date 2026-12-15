@@ -20,7 +20,7 @@ import { markSpoken } from '#services/spoken'
  * Saved in storage/replies.json (newest KEEP, one day); tests keep it in memory only.
  */
 type Event = HubEventBody & { at: number }
-export type Reply = { id: string; at: number; from: string | null; state: string; text: string; typed?: true; mark?: 'heard' | 'cut'; markedAt?: number }
+export type Reply = { id: string; at: number; from: string | null; state: string; text: string; typed?: true; mark?: 'heard' | 'cut' | 'settled'; markedAt?: number }
 export type Replies = { list: Reply[]; typed: string[] }
 
 const KEEP = 200
@@ -40,6 +40,9 @@ export function note(replies: Replies, e: Event): Replies {
       const reply: Reply = { id: e.id, at: e.at, from: e.target, state: e.state, text: e.text, ...(typed ? { typed } : {}) }
       return { ...replies, list: [...replies.list, reply].filter((r) => e.at - r.at < DAY_MS).slice(-KEEP) }
     }
+    case 'turn.settled':
+      // The helper said its newer reply, or the person's own words, settled it (services/reading.ts): not missed, not read.
+      return { ...replies, list: replies.list.map((r) => (r.id === e.id && r.mark !== 'heard' ? { ...r, mark: 'settled' as const, markedAt: e.at } : r)) }
     case 'turn.spoken': {
       // Cut off without saying whether it counts (apps before this): they read an early one again themselves.
       const mark = e.status === 'cut' && e.heard === false ? 'cut' : 'heard'
@@ -58,7 +61,7 @@ export function unheardFrom(list: Reply[], now: number, { minutes = UNHEARD.minu
   const heard = new Set(list.filter((r) => r.mark === 'heard').map((r) => words(r.text)))
   const open = list.filter(
     (r, i) =>
-      r.mark !== 'heard' && !r.typed && r.state !== 'sent' && r.state !== 'ack' && now - r.at < DAY_MS && !heard.has(words(r.text)) &&
+      r.mark !== 'heard' && r.mark !== 'settled' && !r.typed && r.state !== 'sent' && r.state !== 'ack' && now - r.at < DAY_MS && !heard.has(words(r.text)) &&
       !list.slice(i + 1).some((later) => words(later.text) === words(r.text) || (asks(r) && asks(later) && r.from !== null && later.from === r.from))
   )
   const soon = (r: Reply) => live && now - Math.max(r.at, r.markedAt ?? 0) < WAITING_MS
@@ -81,6 +84,14 @@ export function unheard(now: number, opts: { minutes?: number; max?: number; liv
     if (carried.size > 20) carried.delete(carried.keys().next().value!)
   }
   return found
+}
+
+/**
+ * For the smart queue (services/reading.ts): what Voice may still read to him. Never marked, not an answer to what he typed,
+ * not a "sent"/"got it", from the last `minutes`; the newest `max`, oldest first.
+ */
+export function notReadYet(now: number, { minutes = 30, max = 8, list = state.list } = {}) {
+  return list.filter((r) => !r.mark && !r.typed && r.state !== 'sent' && r.state !== 'ack' && now - r.at < minutes * 60_000).slice(-max)
 }
 
 let timer: ReturnType<typeof setTimeout> | null = null

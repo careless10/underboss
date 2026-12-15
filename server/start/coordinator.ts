@@ -17,6 +17,7 @@ import { listSessions } from '#services/sessions'
 import restaurants from '#services/restaurants'
 import whatsapp from '#services/whatsapp'
 import { wireNewSessions } from '#services/new_session'
+import { afterRename } from '#services/shown_names'
 import '#services/push' // notifies the installed app about session updates
 import '#services/chat_history' // keeps Chat's last messages on disk for new devices and restarts
 import '#services/unheard' // keeps which recent replies he didn't hear
@@ -36,7 +37,7 @@ whatsapp.wire({
 if (env.get('COORDINATOR_AUTOSTART') !== false) setTimeout(() => void whatsapp.start().catch(() => {}), 4000).unref()
 
 // New sessions, only for the person (services/new_session.ts).
-wireNewSessions({ personAsking: () => coordinator.personAsking })
+wireNewSessions({ personAsking: () => coordinator.personAsking, note: (t) => coordinator.note(t), renamed: afterRename })
 
 // Free tables at restaurants (services/restaurants.ts).
 restaurants.wire({

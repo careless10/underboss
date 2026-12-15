@@ -55,7 +55,11 @@ export type HubEventBody =
       links?: Array<{ url: string; title: string }>
       /** Options a session asked him to pick from (`[[choices: …]]`): buttons on the phone. */
       choices?: string[]
+      /** Replies not read aloud yet that this one settles (services/reading.ts). Always there from bridges with the smart queue: the phone then follows its rules. */
+      settles?: string[]
     }
+  /** A reply Voice hadn't read yet, settled by reply `by` (answered, or said again in it): not read, marked in Chat. */
+  | { type: 'turn.settled'; id: string; by: string }
   /**
    * "Show me": the phone opens these pictures full screen if Voice is in front (services/pictures.ts,
    * the coordinator's tools/phone.mjs show). Not replayed; older apps ignore it.
@@ -74,6 +78,8 @@ export type HubEventBody =
   | { type: 'queue'; urgent: number; normal: number; low: number }
   /** The session his requests go straight to ("Talk to this agent" / "let me talk to …"); null = the coordinator. */
   | { type: 'direct'; session: string | null }
+  /** What sessions are called on the screens, when it changed (services/shown_names.ts). */
+  | { type: 'names'; names: Record<string, { name: string; was?: string }> }
   /** A session's permission prompt (or question) waiting for his answer in the Voice app. */
   | { type: 'permission.asked'; ask: Ask }
   /** Answered (decision), or no answer came (null). */
