@@ -23,8 +23,8 @@ import { registerMedia } from '#services/media'
 import { stopRinging } from '#services/ring_line'
 import { publishSettled, resolveSettles } from '#services/reading'
 import { usageLimitMessage } from '#services/voice_guard'
-/** The smart queue (docs/smart-queue-design.md): off until it's released (READING_QUEUE=on turns it on for a test). */
-const readingOn = () => process.env.READING_QUEUE === 'on'
+/** The smart queue (docs/smart-queue-design.md; live 15 Dec 2026). READING_QUEUE=off: as before. */
+const readingOn = () => process.env.READING_QUEUE !== 'off'
 
 /**
  * Owns one long-lived headless Claude Code process: the "voice coordinator".
