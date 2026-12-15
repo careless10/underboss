@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import logger from '@adonisjs/core/services/logger'
 import env from '#start/env'
 import hub from '#services/event_hub'
-import { explainWithin, generic, plainNow, wantsLine, type Plain, type PlainRequest } from '#services/plain_words'
+import { explain, explainWithin, generic, plainNow, wantsLine, type Plain, type PlainRequest } from '#services/plain_words'
 import { userName } from '#services/user_name'
 import { notify } from '#services/push'
 import { called } from '#services/shown_names'
@@ -55,6 +55,8 @@ export interface AskAnswer {
 }
 
 type Pending = Ask & {
+  /** On the phone yet: a new card waits for its plain words first (`sayPlainly`). */
+  shown: boolean
   input: Record<string, any>
   suggestions: unknown[]
   answer?: AskAnswer
@@ -68,10 +70,15 @@ const pending = new Map<string, Pending>()
 const waitMs = () => (env.get('PERMISSION_WAIT_SECONDS') ?? 300) * 1000
 // The hook says how long it may wait (its Claude Code timeout less a margin): between 1 and 30 minutes.
 const clampWait = (seconds?: number) => (seconds && Number.isFinite(seconds) ? Math.min(1800, Math.max(60, seconds)) * 1000 : waitMs())
-const publicAsk = ({ input, suggestions, answer, waiters, timer, onAnswer, ...ask }: Pending): Ask => ask
+const publicAsk = ({ input, suggestions, answer, waiters, timer, onAnswer, shown, ...ask }: Pending): Ask => ask
 
-/** How long a notification waits for the plain words. */
-const PLAIN_WAIT_MS = 8000
+/**
+ * How long a new card waits for its plain words before it shows (15 Dec 2026, Menawer by voice: a tester "just gets
+ * pop-ups and doesn't understand what's being asked, so he's afraid to tap Allow"). On Windows the words take 5–10 s,
+ * and the card used to show at once with only "Wants to run a command on the computer": a tester tapped "Always allow"
+ * 6 s before her explanation came. The session waits for the answer anyway, so a few seconds more cost nothing.
+ */
+const holdMs = () => Number(process.env.PERMISSION_HOLD_MS) || 12_000 // tests shorten it
 const oneLine = (s: unknown, n = 160) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n)
 
 function describe(tool: string, ti: Record<string, any>) {
@@ -112,6 +119,7 @@ export function createAsk(input: Record<string, any>, session: string, waitSecon
     summary,
     detail,
     ...(isQuestion ? {} : { plain, line: wantsLine(plain ?? generic(request)) }),
+    shown: isQuestion || plain !== null,
     questions,
     canAlways: !isQuestion && suggestions.length > 0,
     at: now,
@@ -122,23 +130,39 @@ export function createAsk(input: Record<string, any>, session: string, waitSecon
     timer: setTimeout(() => finish(id, 'expired'), wait),
   }
   pending.set(id, p)
-  logger.info({ id, session: p.session, tool, summary: summary.slice(0, 80) }, 'permissions: asked')
-  hub.publish({ type: 'permission.asked', ask: publicAsk(p) })
+  logger.info({ id, session: p.session, tool, summary: summary.slice(0, 80), held: !p.shown }, 'permissions: asked')
+  if (p.shown) hub.publish({ type: 'permission.asked', ask: publicAsk(p) })
   if (isQuestion) notify({ title: `${called(p.session)} has a question`, body: summary || tool, tag: `permission-${id}` }).catch(() => {})
   else void sayPlainly(p, request)
   return publicAsk(p)
 }
 
-/** The plain words for a card that's already up, then its notification (it used to carry the raw command). */
+/**
+ * Shows a held card with its plain words (or, after the hold, with what kind of thing it is), then its notification.
+ * Words that come later still reach the card: before 15 Dec a card whose words took over 8 s kept the vague line.
+ */
 async function sayPlainly(p: Pending, request: PlainRequest) {
-  const plain = p.plain ?? (await explainWithin(request, PLAIN_WAIT_MS).catch(() => null))
-  if (pending.get(p.id) !== p || p.answer) return // answered meanwhile: nothing left to tell
+  const live = () => pending.get(p.id) === p && !p.answer
+  const started = Date.now()
+  const plain = p.plain ?? (await explainWithin(request, holdMs()).catch(() => null))
+  if (!live()) return // answered or gone meanwhile: nothing left to tell
   if (plain && !p.plain) {
     p.plain = plain
     p.line = wantsLine(plain)
-    hub.publish({ type: 'permission.plain', id: p.id, plain, line: p.line })
+  }
+  if (!p.shown) {
+    p.shown = true
+    logger.info({ id: p.id, explained: Boolean(plain), heldMs: Date.now() - started }, 'permissions: shown')
+    hub.publish({ type: 'permission.asked', ask: publicAsk(p) })
   }
   notify({ title: `${called(p.session)} needs your OK`, body: [p.line, plain?.risk].filter(Boolean).join('\n'), tag: `permission-${p.id}` }).catch(() => {})
+  if (plain) return
+  const late = await explain(request).catch(() => null)
+  if (!late || !live()) return
+  p.plain = late
+  p.line = wantsLine(late)
+  logger.info({ id: p.id, ms: Date.now() - started }, 'permissions: explained late')
+  hub.publish({ type: 'permission.plain', id: p.id, plain: late, line: p.line })
 }
 
 /**
@@ -163,6 +187,7 @@ export function createDirectAsk(o: {
   const now = Date.now()
   const p: Pending = {
     id,
+    shown: true, // it says what it wants in words already
     session: oneLine(o.session, 80) || 'A session',
     cwd: o.cwd,
     tool: o.tool,
@@ -188,7 +213,9 @@ export function createDirectAsk(o: {
   return publicAsk(p)
 }
 
-export const listAsks = (): Ask[] => [...pending.values()].filter((p) => !p.answer).map(publicAsk)
+/** Open asks; `shownOnly` for the phone (a held card isn't up yet), everything for the bridge's own checks. */
+export const listAsks = (o: { shownOnly?: boolean } = {}): Ask[] =>
+  [...pending.values()].filter((p) => !p.answer && (p.shown || !o.shownOnly)).map(publicAsk)
 
 /** His tap. False when the ask is gone (answered elsewhere, expired, or the session gave up). */
 export function answerAsk(id: string, answer: AskAnswer): boolean {
@@ -212,6 +239,13 @@ export function answerAsk(id: string, answer: AskAnswer): boolean {
 }
 
 /** The hook gave up (its time ran out) or the ask expired: the session shows its normal prompt. */
+const expiredLines = new Map<string, { line: string; at: number }>()
+/** What a session's last unanswered card said, for a while after it ran out (the "waiting for you" notice). */
+export function expiredLine(session: string): string | null {
+  const e = expiredLines.get(session)
+  return e && Date.now() - e.at < 30 * 60_000 ? e.line : null
+}
+
 export function finish(id: string, why: 'expired' | 'cancelled') {
   const p = pending.get(id)
   if (!p) return
@@ -219,6 +253,7 @@ export function finish(id: string, why: 'expired' | 'cancelled') {
   pending.delete(id)
   for (const w of p.waiters.splice(0)) w()
   if (!p.answer) {
+    if (why === 'expired' && p.line && p.kind === 'permission') expiredLines.set(p.session, { line: p.line, at: Date.now() })
     logger.info({ id, session: p.session, why }, 'permissions: no answer')
     hub.publish({ type: 'permission.resolved', id, decision: null })
   }

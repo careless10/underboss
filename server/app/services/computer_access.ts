@@ -5,7 +5,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import logger from '@adonisjs/core/services/logger'
 import env from '#start/env'
-import { createDirectAsk, finish, listAsks, type AskAnswer } from '#services/permissions'
+import { createDirectAsk, expiredLine, finish, listAsks, type AskAnswer } from '#services/permissions'
 import { notify } from '#services/push'
 import { isHidden } from '#services/hidden'
 import { noteChats } from '#services/chat_names'
@@ -312,9 +312,14 @@ function noticeWaiting(a: Agent) {
     { session: a.name, waitingFor: a.waitingFor },
     'computer: session waiting at the Mac, notified'
   )
+  // Its card on the phone ran out unanswered: say again, in plain words, what it wants (15 Dec 2026: a bare
+  // "has a prompt open" left a tester not knowing what was being asked).
+  const wants = expiredLine(a.name)
   notify({
     title: `${a.name} is waiting for you`,
-    body: `It has ${a.waitingFor ? `a ${a.waitingFor}` : 'a prompt'} open at your computer and can't go on until it's answered there.`,
+    body: wants
+      ? `${wants}\nThe request on your phone ran out, so answer it on your computer.`
+      : `It has ${a.waitingFor ? `a ${a.waitingFor}` : 'a prompt'} open at your computer and can't go on until it's answered there.`,
     tag: `waiting-${key}`,
   }).catch(() => {})
 }

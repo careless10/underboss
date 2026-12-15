@@ -4,7 +4,7 @@ import { answerAsk, listAsks, type AskAnswer } from '#services/permissions'
 export default class PermissionsController {
   /** GET /api/permissions → prompts waiting for his answer, oldest first. */
   async index() {
-    return { asks: listAsks() }
+    return { asks: listAsks({ shownOnly: true }) }
   }
 
   /** POST /api/permissions/:id { decision: allow | deny | always, answers? } */
