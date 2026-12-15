@@ -130,6 +130,10 @@ let cache: { at: number; list: SessionSummary[] } | null = null
 let allCache: { at: number; list: SessionSummary[] } | null = null
 
 /** Running sessions; with `all`, closed ones too (for the Sessions tab and aliases). */
+/** Each session's own folder (from the last list), for a picture it named with a relative path (media.ts addMedia). */
+const folders = new Map<string, string>()
+export const sessionFolder = (name: string | null | undefined) => (name ? (folders.get(name) ?? null) : null)
+
 export async function listSessions(maxAgeMs = 10_000, all = false): Promise<SessionSummary[]> {
   const hit = all ? allCache : cache
   if (hit && Date.now() - hit.at < maxAgeMs) return hit.list
@@ -141,6 +145,7 @@ export async function listSessions(maxAgeMs = 10_000, all = false): Promise<Sess
   })
   const raw = JSON.parse(stdout) as any[]
   void noteChats(raw, all)
+  for (const a of raw) if (a?.name && a?.cwd) folders.set(String(a.name), String(a.cwd))
   const seen = new Set<string>()
   const list = raw
     // Neither coordinator is a robot: his own, nor the Voice Dev test one (voice-coordinator-dev,

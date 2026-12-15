@@ -19,7 +19,8 @@ import app from '@adonisjs/core/services/app'
 import logger from '@adonisjs/core/services/logger'
 import env from '#start/env'
 import hub, { type Allowed, type TurnSource, type TurnState } from '#services/event_hub'
-import { registerMedia } from '#services/media'
+import { addMedia, MEDIA_WHY, type MediaResult } from '#services/media'
+import { sessionFolder } from '#services/sessions'
 import { stopRinging } from '#services/ring_line'
 import { publishSettled, resolveSettles } from '#services/reading'
 import { usageLimitMessage } from '#services/voice_guard'
@@ -315,6 +316,28 @@ class Coordinator {
   /** Is it answering the person themselves right now, not a message from another chat? */
   get personAsking() {
     return this.#active.length > 0 && this.#active.every((a) => a.origin === 'user')
+  }
+
+  /** Pictures it named that still couldn't be shown (media.ts addMedia), by session and file: told back once in 30 minutes. */
+  #missedMedia = new Map<string, number>()
+  /**
+   * A picture that can't be shown no longer just goes missing (15 Dec 2026, a tester's report 21): the helper is told which
+   * file and why, so it gets the right path from the session and sends it again, and says so only if that fails too.
+   */
+  #mediaMissed(results: MediaResult[], from: string | null) {
+    const now = Date.now()
+    const missed = results.filter((r): r is Extract<MediaResult, { ok: false }> => {
+      if (r.ok || r.why === 'empty') return false
+      const key = `${from ?? ''}|${r.name}`
+      if (now - (this.#missedMedia.get(key) ?? 0) < 30 * 60_000) return false
+      this.#missedMedia.set(key, now)
+      return true
+    })
+    if (!missed.length) return
+    const what = missed.map((r) => `«${r.name}»${from ? ` from ${from}` : ''}: ${MEDIA_WHY[r.why]}`).join('; ')
+    this.note(
+      `[bridge note] Not shown on the phone: ${what}. If a session made it, ask that session for the file's exact full path (or to save it again) and send it once more with a [[media: …]] line. Only if it still can't be shown, tell them in one short sentence why.`
+    )
   }
 
   /** Something it asked for arrived after its reply (services/restaurants.ts): its next turn, told to the person like a session's update. */
@@ -1027,7 +1050,11 @@ class Coordinator {
       turn.status = 'completed'
       turn.result = parsed
     }
-    const media = files.slice(0, 8).flatMap((f) => registerMedia(f, parsed.target) ?? [])
+    // Any way of writing the path, any folder but secret ones, copied on arrival (media.ts); one that still fails is
+    // told to the helper, so it fetches the right file instead of the picture just going missing (15 Dec 2026).
+    const results = files.slice(0, 8).map((f) => addMedia(f, parsed.target, sessionFolder(parsed.target)))
+    const media = results.flatMap((r) => (r.ok ? [r.item] : []))
+    this.#mediaMissed(results, parsed.target)
     // Settled before the reply that settles them: the phone drops them before it could start one of them.
     if (settles.length) {
       publishSettled(settles, id)
