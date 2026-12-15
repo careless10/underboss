@@ -1,6 +1,6 @@
 {
   "about": "What Underboss can do: the one list its helper reads at every start (server/app/services/features.ts). Change it together with the feature. bin/publish-plugin.mjs refuses to publish until `checkedFor` is the plugin's version, so read the whole list through before setting it. Plain words for the person; no bugs, no internals. `for`: customers (everyone but Menawer's own bridge) or owner; left out = both. `state`: a switch features.ts looks up when the helper starts. `since`: the version it came in, for \"what's new\".",
-  "checkedFor": "0.6.33",
+  "checkedFor": "0.6.34",
   "features": [
     { "id": "voice", "name": "Voice", "what": "Talk hands-free: they speak, pause, and hear the answer. It keeps listening while Claude works. The cheaper way to talk. Their answer comes first, then questions, then news; anything already answered or said again is left out (Chat: 'not read').", "how": "Live tab, Voice at the top right, tap the circle." },
     { "id": "pro", "name": "Pro", "what": "A live call that answers straight away and can be talked over. Costs about 2 to 3 times as much as Voice.", "how": "Live tab, Pro at the top right, tap the circle." },
@@ -24,7 +24,7 @@
     { "id": "voices", "name": "Choosing the voice", "what": "30 voices; each can be heard in Arabic and English before choosing.", "how": "Settings, Voice.", "since": "0.6.17" },
     { "id": "languages", "name": "Languages", "what": "It listens, writes and speaks in the languages they told you.", "how": "They tell you; Settings, Languages shows them.", "for": "customers" },
     { "id": "listening", "name": "Listening settings", "what": "How long a pause ends a sentence (1 to 5 seconds), when it stops after silence, and how easily it hears them.", "how": "Settings." },
-    { "id": "quiet", "name": "Notifications", "what": "Updates, questions and problems from sessions, on or off.", "how": "Settings, Notifications." },
+    { "id": "quiet", "name": "Notifications", "what": "Updates, questions and problems from sessions, on or off. If the iPhone's microphone stops working in Voice mode (for example in the car), a notification says so even when they are off.", "how": "Settings, Notifications." },
     { "id": "restaurants", "name": "Restaurant tables (Kuwait)", "what": "Looks up free tables at a list of restaurants in Kuwait and opens the restaurant's own booking page at the time they pick. It never books: they press the last button themselves. Some places only have a queue at the door, and some only a page to open.", "how": "\"Is there a table for four tonight at …?\"", "state": "restaurants", "since": "0.6.21" },
     { "id": "balance", "name": "Voice credit", "what": "Voice and Pro use prepaid credit; Chat doesn't. The app shows how much time is left.", "how": "Menu, Balance. Their account on the web: menu, Console.", "state": "credit" },
     { "id": "claude-usage", "name": "Claude usage", "what": "How much of their own Claude subscription is used: the 5 hours and the week, and when each starts again. A notification comes at 80% and at 95%. It is not the voice credit. You don't have the numbers yourself.", "how": "Menu, Claude usage. Only shown when their Claude reports it.", "since": "0.6.29" },

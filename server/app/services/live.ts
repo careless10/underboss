@@ -501,6 +501,7 @@ class LiveManager {
 
   /** Diagnostics from the phone; logged against the current call (or alone if none). */
   clientLog(sessionId: string | undefined, event: string, detail: Record<string, unknown>) {
+    void import('#services/mic_alarm').then((m) => m.noteMicLog(event, detail)).catch(() => {}) // the microphone gave up: said at once (mic_alarm.ts)
     if (this.current && (!sessionId || sessionId === this.current.id)) return this.current.clientEvent(event, detail)
     logger.info({ id: sessionId ?? null, detail }, `live: phone ${event} (no active call)`)
   }
