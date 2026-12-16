@@ -18,7 +18,7 @@ import readline from 'node:readline'
 import app from '@adonisjs/core/services/app'
 import logger from '@adonisjs/core/services/logger'
 import env from '#start/env'
-import hub, { type Allowed, type TurnSource, type TurnState } from '#services/event_hub'
+import hub, { type Allowed, type ReplyRef, type TurnSource, type TurnState } from '#services/event_hub'
 import { addMedia, MEDIA_WHY, type MediaResult } from '#services/media'
 import { sessionFolder } from '#services/sessions'
 import { stopRinging } from '#services/ring_line'
@@ -279,7 +279,7 @@ class Coordinator {
    * double tap) returns the existing record and is never sent to Claude twice. `shown`: what his
    * Chat shows when Claude gets a tagged version (the tags are for Claude only). `allowed`: what's behind that line's Details.
    */
-  submit(id: string, text: string, source: TurnSource, shown = text, extra?: { note?: { secs: number; wave: string }; allowed?: Allowed }): { turn: TurnRecord; duplicate: boolean } {
+  submit(id: string, text: string, source: TurnSource, shown = text, extra?: { note?: { secs: number; wave: string }; allowed?: Allowed; replyTo?: ReplyRef }): { turn: TurnRecord; duplicate: boolean } {
     const existing = this.#turns.get(id)
     if (existing) return { turn: existing, duplicate: true }
     if (!this.#proc || this.#status === 'down') {
@@ -295,7 +295,7 @@ class Coordinator {
     if (!this.#busy) this.#lastOutputAt = Date.now()
     this.#turns.set(id, turn)
     this.#trimTurns()
-    hub.publish({ type: 'turn.queued', id, text: shown, source, ...(extra?.note ? { note: extra.note } : {}), ...(extra?.allowed ? { allowed: extra.allowed } : {}) })
+    hub.publish({ type: 'turn.queued', id, text: shown, source, ...(extra?.note ? { note: extra.note } : {}), ...(extra?.allowed ? { allowed: extra.allowed } : {}), ...(extra?.replyTo ? { replyTo: extra.replyTo } : {}) })
     this.#write({ type: 'user', uuid: id, message: { role: 'user', content: this.#news() + text } })
     return { turn, duplicate: false }
   }

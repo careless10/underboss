@@ -133,6 +133,8 @@ export default await Env.create(new URL('../', import.meta.url), {
   APNS_TOPIC: Env.schema.string.optional(),
   APNS_SANDBOX: Env.schema.boolean.optional(),
   PUSH_REMINDER_TIMES: Env.schema.number.optional(),
+  // No phone notifications while the keyboard or mouse here was used this many seconds ago or less (0 = always notify).
+  AT_COMPUTER_IDLE_SECONDS: Env.schema.number.optional(),
   COORDINATOR_NAME: Env.schema.string.optional(),
   // A friend's first name, for the prompts written about this bridge's person (services/user_name.ts). Unset on Menawer's own.
   VOICE_USER_NAME: Env.schema.string.optional(),

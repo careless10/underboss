@@ -35,6 +35,7 @@ import {
   trimSilence,
   type Transcriber,
 } from '#services/live_transcription'
+import { readReplyRef, withReply } from '#services/reply_ref'
 import {
   finishLiveTurn,
   liveTurnActive,
@@ -449,10 +450,13 @@ export default class TurnsController {
     // A session picked on a mascot card gets typed requests too, unless he chose one with "To:".
     const direct = directSession()
     if (direct && !text.startsWith('[target:')) text = `[direct: ${direct}] ${text}`
+    // Long-press → Reply, or a choice button: the message his words answer (typed text only).
+    const replyTo = source === 'text' ? readReplyRef(request.input('replyTo')) : null
     // Fake real-time that keeps listening while Claude works (app build 95+, 2026-12-02): the answer
     // is read at his next pause, maybe after he has moved on, so the coordinator names its topic first.
     // Chat shows his words without the tag.
     const shown = text
+    text = withReply(text, replyTo)
     if (source === 'voice' && request.input('background') === '1') text = `${READ_LATER} ${text}`
     if (saidLine) text = `${text}\n${alreadySaid(saidLine)}`
     if (source === 'voice' && !note) setVoiceLeaving(Boolean(ended?.end)) // he talks on: an answer is read out by the phone again
@@ -463,7 +467,7 @@ export default class TurnsController {
     }
 
     try {
-      const { turn, duplicate } = coordinator.submit(id, text, source, shown, note ? { note } : undefined)
+      const { turn, duplicate } = coordinator.submit(id, text, source, shown, note || replyTo ? { ...(note ? { note } : {}), ...(replyTo ? { replyTo } : {}) } : undefined)
       if (note) await noteWasSent(id)
       return response.accepted({ duplicate, turn })
     } catch (error) {

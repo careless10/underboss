@@ -3,6 +3,9 @@ import type { Plain } from '#services/plain_words'
 import type { VoiceLine } from '#services/transcript'
 import { EventEmitter } from 'node:events'
 
+/** The Chat message his message answers (long-press, Reply; or a choice button): its id, a quote and who sent it. */
+export type ReplyRef = { id: string; text: string; from: string | null }
+
 /**
  * Everything the phone needs to know arrives as an event on one replayable stream.
  * Each event gets a sequence number; a reconnecting client sends the last one it saw
@@ -20,7 +23,7 @@ export type HubEventBody =
   /** How full the coordinator's context is: tokens now, and where the bridge compacts it. */
   | { type: 'coordinator.context'; tokens: number; limit: number; compacting: boolean }
   /** `note`: a voice note sent in Chat, shown and played as one (services/voice_note.ts); `text` is its words. */
-  | { type: 'turn.queued'; id: string; text: string; source: TurnSource; note?: { secs: number; wave: string }; allowed?: Allowed }
+  | { type: 'turn.queued'; id: string; text: string; source: TurnSource; note?: { secs: number; wave: string }; allowed?: Allowed; replyTo?: ReplyRef }
   | {
       type: 'live'
       status: 'connecting' | 'started' | 'closed'
