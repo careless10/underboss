@@ -178,6 +178,13 @@ router
           const { default: whatsapp } = await import('#services/whatsapp')
           return { ...(await whatsapp.disconnect({ agreed: true })), existing: [] }
         })
+        // The credit added to this person, for Balance (16 Dec 2026; services/underboss_invites.ts). Credit is added on
+        // the website only: no codes, nothing to buy in the app.
+        router.get('underboss/topups', async ({ response }) => {
+          const { myTopups } = await import('#services/underboss_invites')
+          const r = await myTopups()
+          return response.status(r.status).send(r.body)
+        })
         // Underboss invites from the Live screen's ☰ menu (2026-12-11): through this computer's own Underboss link
         // (its member token, or the owner's admin key on Menawer's Mac), so the app needs no site sign-in
         // (services/underboss_invites.ts). Older apps never ask.

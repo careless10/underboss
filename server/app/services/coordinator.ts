@@ -25,6 +25,7 @@ import { sessionFolder } from '#services/sessions'
 import { stopRinging } from '#services/ring_line'
 import { publishSettled, resolveSettles } from '#services/reading'
 import { usageLimitMessage } from '#services/voice_guard'
+import { limitRecovery } from '#services/limit_recovery'
 /** The smart queue (docs/smart-queue-design.md; live 15 Dec 2026). READING_QUEUE=off: as before. */
 const readingOn = () => process.env.READING_QUEUE !== 'off'
 
@@ -811,6 +812,16 @@ class Coordinator {
     if (this.#busy && Date.now() - this.#lastOutputAt > limit) this.#recycle('stalled')
   }
 
+  /**
+   * Claude's usage limit is over, or a new sign-in has room (services/limit_recovery.ts): a new process reads the current
+   * sign-in; the running one would keep the old one. It resumes its session.
+   */
+  restartForLimit(why: string) {
+    if (this.#stopping) return
+    if (!this.#proc) return this.start()
+    this.#recycle(`usage limit over (${why})`)
+  }
+
   /** Restart the process for a fresh API connection. Live retries the failed request itself. */
   #recycle(reason: string, note?: string) {
     if (this.#recycling || !this.#proc) return
@@ -1034,7 +1045,8 @@ class Coordinator {
       const repeat = origin === 'peer' && Date.now() - this.#limitSaidAt < 10 * 60_000
       if (!repeat) this.#limitSaidAt = Date.now()
       raw = repeat ? '' : `[[state=blocked]] ${limit}`
-    }
+      void limitRecovery.hit() // restarted at the reset Claude reports, or as soon as a new sign-in has room
+    } else if (!isError) limitRecovery.answered()
     const { media: files, links, choices, drafts, settles: codes, ...parsed } = raw.trim()
       ? parseReply(raw)
       : { state: 'info' as TurnState, target: null, text: '', media: [], links: [] as ReplyLink[], choices: [] as string[], drafts: [] as string[], settles: [] as string[] }

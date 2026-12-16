@@ -139,7 +139,9 @@ export async function accountSummary(fetcher: typeof fetch = fetch, fresh = fals
   const left = typeof lastAccount?.availableMicro === 'number' ? (lastAccount.availableMicro as number) : (balance?.micro ?? null)
   const rate = left === null ? null : await perMinute(relay.url, fetcher)
   const minutes = left !== null && rate ? { voice: Math.floor(Math.max(0, left) / rate.voice), pro: Math.floor(Math.max(0, left) / rate.pro) } : null
-  return { relay: true, ...(lastAccount ?? {}), balanceMicro: balance?.micro ?? null, balanceAt: balance?.at ?? null, minutes }
+  // In dinars too, at the rate top-ups go in (0.308 KD a dollar, underboss/src/credit.ts), to three places like the fils.
+  const kwd = left !== null ? (Math.max(0, left) / 1e6) * 0.308 : null
+  return { relay: true, ...(lastAccount ?? {}), balanceMicro: balance?.micro ?? null, balanceAt: balance?.at ?? null, minutes, kwd: kwd === null ? null : kwd.toFixed(3) }
 }
 
 /** For tests: forget cached state. */

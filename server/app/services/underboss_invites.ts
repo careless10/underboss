@@ -97,6 +97,17 @@ export async function memberCall(p: string, body: object): Promise<Result | null
   return link?.kind === 'member' ? ask(link, 'POST', p, body) : null
 }
 
+/**
+ * The credit added to this person, newest first, for Balance (16 Dec 2026; underboss/src/credit.ts): Tap payments and
+ * credit Menawer added by hand. Through this computer's member token; his own bridge (the owner) has none.
+ */
+export async function myTopups(): Promise<Result> {
+  const link = await underbossLink()
+  if (!link || link.kind !== 'member') return { status: 200, body: { transactions: [] } }
+  const r = await ask(link, 'GET', '/api/me/transactions')
+  return r.status === 200 ? r : failure(r)
+}
+
 export type PhoneReport = { id: number; at: number; kind: string; message: string; account_name: string | null }
 /** Reports after `since`, for the owner's own bridge only (services/report_watch.ts); null when it can't ask. */
 export async function ownerReports(since: number): Promise<PhoneReport[] | null> {

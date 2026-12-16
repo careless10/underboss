@@ -99,6 +99,15 @@ setTimeout(() => {
     .catch(() => {})
 }, 6000).unref()
 
+// Stuck on Claude's usage limit: the helper is restarted at the reset Claude reports, or as soon as a new sign-in has
+// room, and one notification says it works again (services/limit_recovery.ts; Menawer by voice, 16 Dec 2026).
+import('#services/limit_recovery')
+  .then(async (m) => {
+    const push = await import('#services/push')
+    m.wireRecovery({ restart: (why) => coordinator.restartForLimit(why), notify: (p) => push.notify(p, { always: true }) })
+  })
+  .catch(() => {})
+
 // "Report a problem" from someone's phone reaches him through his own bridge (services/report_watch.ts).
 setTimeout(() => {
   Promise.all([import('#services/report_watch'), import('#services/push')])
