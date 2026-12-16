@@ -549,6 +549,34 @@ router.post('/local/restaurants', async ({ request, response }) => {
   }
 })
 
+// Codex, the optional add-on (services/codex_addon.ts; the coordinator's command, `node tools/codex.mjs`).
+router.post('/local/codex', async ({ request, response }) => {
+  if (!isLocal(request)) return response.forbidden({ error: 'Local only' })
+  const { default: codex } = await import('#services/codex_addon')
+  if (!codex.available) return response.notFound({ error: "The Codex add-on isn't available on this computer." })
+  const text = (k: string, n = 200) => String(request.input(k) ?? '').trim().slice(0, n)
+  try {
+    switch (request.input('op')) {
+      case 'status':
+        return await codex.status()
+      case 'setup':
+        return await codex.setup()
+      case 'off':
+        return codex.off()
+      case 'list':
+        return await codex.list(text('filter', 80))
+      case 'send':
+        return await codex.send(text('thread'), text('message', 20_000), request.input('write') === true)
+      case 'go':
+        return await codex.go(text('id', 20))
+      default:
+        return response.badRequest({ error: 'Unknown op' })
+    }
+  } catch (e) {
+    return response.status(409).send({ error: (e as Error).message })
+  }
+})
+
 // The smart queue (services/reading.ts): the helper's hook asks what Voice hasn't read yet.
 router.get('/local/reading-note', async ({ request, response }) => {
   if (!isLocal(request)) return response.forbidden({ error: 'Local only' })

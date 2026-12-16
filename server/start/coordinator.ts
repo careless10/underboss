@@ -15,6 +15,7 @@ import { phoneOpen } from '#services/liveg'
 import { startResolvingSecrets } from '#services/secrets'
 import { listSessions } from '#services/sessions'
 import restaurants from '#services/restaurants'
+import codexAddon from '#services/codex_addon'
 import whatsapp from '#services/whatsapp'
 import { wireNewSessions } from '#services/new_session'
 import { afterRename } from '#services/shown_names'
@@ -44,6 +45,13 @@ restaurants.wire({
   spokeAfter: (at) => coordinator.spokeAfter(at),
   note: (text) => coordinator.note(text),
   open: (url, title) => Boolean(phoneOpen({ action: 'link', url, title })),
+})
+
+// Codex, the optional add-on (services/codex_addon.ts).
+codexAddon.wire({
+  spokeAfter: (at) => coordinator.spokeAfter(at),
+  personAsking: () => coordinator.personAsking,
+  note: (text) => coordinator.note(text),
 })
 
 app.terminating(async () => {

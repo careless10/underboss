@@ -6,6 +6,7 @@ import { featureNotes, installedVersion } from '#services/features'
 import { NEWS, chatName, chatNotes } from '#services/chat_names'
 import { heardLimits } from '#services/claude_limits'
 import restaurants, { restaurantNotes } from '#services/restaurants'
+import codexAddon, { codexNotes } from '#services/codex_addon'
 import whatsapp, { draftChoices, whatsappNotes } from '#services/whatsapp'
 import { aboutThem, isOwner, phoneWords, profileStamp, writingRule } from '#services/profile'
 import { CONNECTORS, claudeAccount, connectorSettings, connectorTools, connectorsOn, elsewhere, fresh, freshStatus, keepOwn, lookedAt, mailAndCalendar, namedServers, readStatus } from '#services/connectors'
@@ -431,6 +432,7 @@ class Coordinator {
       `\n\n${featureNotes()}\n` +
       (whatsapp.available ? `\n${whatsappNotes(tool('whatsapp.mjs'))}\n` : '') +
       (restaurants.available ? `\n${restaurantNotes(tool('restaurants.mjs'))}\n` : '') +
+      (codexAddon.available ? `\n${codexNotes(tool('codex.mjs'))}\n` : '') +
       (installedVersion() ? `\n${updateNotes(tool('update.mjs'))}\n` : '') +
       (newSessionsOn() ? `\n${newSessionNotes(tool('new-session.mjs'))}\n` : '')
 
@@ -451,6 +453,7 @@ class Coordinator {
       `Bash(node ${phone}:*)`,
       `Bash(node ${unheard}:*)`,
       ...(isOwner() ? [] : [`Bash(node ${about}:*)`, `Bash(node ${tool('revive.mjs')}:*)`]),
+      ...(codexAddon.available ? [`Bash(node ${tool('codex.mjs')}:*)`] : []),
       `Bash(python3 ${home}/.claude/${revive}:*)`,
       `Bash(python3 ~/.claude/${revive}:*)`,
       `Bash(python3 -I ${home}/.claude/${revive}:*)`,
@@ -929,12 +932,12 @@ class Coordinator {
         const cmd = String(input.command ?? '')
         const tag = reminderTag(cmd)
         if (tag) hub.publish({ type: 'turn.tag', id: turnId, kind: 'reminder', ...tag })
-        else if (cmd.includes('codex-')) hub.publish({ type: 'turn.tag', id: turnId, kind: 'codex' })
+        else if (/codex-|codex\.mjs (send|go)/.test(cmd)) hub.publish({ type: 'turn.tag', id: turnId, kind: 'codex' })
         const label = cmd.includes('last-reply')
           ? 'Reading the last response'
           : /revive\.(py|mjs)/.test(cmd)
             ? 'Reviving a session'
-            : cmd.includes('codex-')
+            : /codex-|codex\.mjs (send|go|list)/.test(cmd)
               ? 'Contacting Codex'
               : cmd.includes('restaurants.mjs check')
                 ? 'Looking for a table'

@@ -140,6 +140,8 @@ export default await Env.create(new URL('../', import.meta.url), {
   VOICE_USER_NAME: Env.schema.string.optional(),
   // The WhatsApp add-on (services/whatsapp.ts), other people's copies only: 'off' hides it. And its session's model.
   WHATSAPP_ADDON: Env.schema.string.optional(),
+  // Codex, an optional add-on on other people's copies (services/codex_addon.ts): 'off' hides it.
+  CODEX_ADDON: Env.schema.string.optional(),
   // Free tables at restaurants in Kuwait (services/restaurants.ts): 'off' hides it.
   RESTAURANTS: Env.schema.enum.optional(['on', 'off'] as const),
   WHATSAPP_MODEL: Env.schema.string.optional(),
