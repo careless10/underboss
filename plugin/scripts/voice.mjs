@@ -468,17 +468,18 @@ async function downloadWatched(url, dest) {
  * ends with a button that opens a Claude session in it. Never touches what's already there.
  */
 function workFolder() {
-  // Windows locks no folders, so the phone can show files from anywhere there: no folder to make (Menawer, 2026-12-12:
-  // "why isn't that handled by the setup itself, so the user never needs a separate button?").
-  if (process.platform === 'win32') return
+  // Also on Windows since 16 Dec 2026 (Menawer by voice): it is where Underboss opens new sessions by default, one folder
+  // each (server/app/services/new_session.ts underbossHome), right in their user folder: C:\\Users\\<them>\\Underboss.
   const dir = path.join(os.homedir(), 'Underboss')
+  const mac = process.platform === 'darwin'
   try {
     fs.mkdirSync(dir, { recursive: true })
     const readme = path.join(dir, 'README.md')
     if (!fs.existsSync(readme))
       fs.writeFileSync(
         readme,
-        '# Your Underboss folder\n\nStart your Claude sessions here (in the Claude app: Code, then this folder). Files Claude makes here can be shown on your phone.\nFolders like Desktop, Documents and Downloads are protected by your computer, so files there can\'t be.\n'
+        '# Your Underboss folder\n\nNew sessions Underboss opens for you go here, one folder each. You can start your own Claude sessions here too (in the Claude app: Code, then this folder), and files Claude makes here can be shown on your phone.\n' +
+          (mac ? '\nKeep your projects here or anywhere in your home folder rather than in Desktop, Documents or Downloads: your Mac locks those, so it keeps asking for permission and files there can\'t reach your phone.\n' : '')
       )
     ok(`your Underboss folder: ${dir}`)
   } catch (e) {

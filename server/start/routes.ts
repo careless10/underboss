@@ -505,7 +505,7 @@ router.post('/local/new-session', async ({ request, response }) => {
   const text = (k: string) => String(request.input(k) ?? '')
   if (request.input('op') === 'folders') {
     const known = knownFolders()
-    return { folders: findFolders(text('words'), known), newOnesGoIn: usualPlace(known) }
+    return { folders: findFolders(text('words'), known), newOnesGoIn: usualPlace() }
   }
   if (request.input('op') === 'rename') {
     try {
@@ -516,7 +516,7 @@ router.post('/local/new-session', async ({ request, response }) => {
       return response.status(409).send({ error: (e as Error).message })
     }
   }
-  return openSession({ name: text('name'), folder: text('folder'), create: request.input('create') === true, task: text('task') }).catch((e) => response.status(409).send({ error: e.message }))
+  return openSession({ name: text('name'), folder: text('folder'), create: request.input('create') === true, protectedOk: request.input('protectedOk') === true, task: text('task') }).catch((e) => response.status(409).send({ error: e.message }))
 })
 
 // "Is there an update?" and "update" (services/asked_update.ts; the coordinator's command, `node tools/update.mjs`).

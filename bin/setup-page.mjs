@@ -148,13 +148,12 @@ async function serviceLoaded() {
 // knows, so the website's walkthrough can't do this part.
 const FOLDER = practice ? path.join(root, 'Underboss') : path.join(os.homedir(), 'Underboss')
 function folderInfo() {
-  // Only a Mac locks Desktop, Documents and Downloads; Windows needs no special folder, so no card there (2026-12-12).
-  if (process.platform === 'win32' && !practice) return null
+  // On Windows too since 16 Dec 2026: new sessions go there by default (voice.mjs workFolder()).
   try {
     fs.mkdirSync(FOLDER, { recursive: true })
   } catch {}
   const shown = practice ? FOLDER : FOLDER.replace(os.homedir(), process.platform === 'win32' ? '%USERPROFILE%' : '~')
-  return { path: FOLDER, shown, link: `claude://code/new?folder=${encodeURIComponent(FOLDER)}` }
+  return { path: FOLDER, shown, mac: process.platform === 'darwin', link: `claude://code/new?folder=${encodeURIComponent(FOLDER)}` }
 }
 
 let starting = null // the service is being started from this page
@@ -480,7 +479,7 @@ code{font:600 20px ui-monospace,Menlo,Consolas,monospace;letter-spacing:.04em;co
 <div id="pair2" hidden><div class="qr" id="qr2"></div><p class="center">On the phone, open the <b>Underboss</b> app and tap <b>Scan QR code</b>. Or type this code in it<span class="withname">, with the computer name <b class="cname"></b></span>:</p><p class="center"><code id="code2"></code></p><p class="center" id="left2"></p><button id="b4" class="quiet">New code</button></div><p class="center" id="joined" hidden><b>Your phone is connected.</b></p>
 <p class="center" id="closeit">You can close this page, the chat and the Claude app. Underboss keeps working while this computer is on and awake, and starts again by itself after a restart.</p>
 <div class="err" id="e4"></div></section>
-<section class="step" id="folderbox"><p><b>Optional:</b> want Claude to make pictures or documents you can open on your phone? Start that chat here.</p>
+<section class="step" id="folderbox"><p><b>Your Underboss folder</b> is where new sessions go. Want Claude to make pictures or documents you can open on your phone? Start that chat here.</p><p id="fkeep" hidden>Tip: keep your projects here or anywhere in your home folder, not in Desktop, Documents or Downloads. Your Mac locks those, so it keeps asking for permission and their pictures can't reach your phone.</p>
 <a class="btn quiet" id="fopen" href="#">Start a chat for that</a><p class="center" id="fnote">If Claude asks <b>"Trust this workspace?"</b>, click Yes.</p></section>
 </div>
 </main><script>
@@ -535,7 +534,7 @@ function dash(){
   $('where').textContent=good?'Talk to Claude from your phone.':'Your Underboss at '+host;
   $('closeit').hidden=!good;
   $('rows').innerHTML=rows.join('');
-  $('folderbox').hidden=!st.folder;if(st.folder){$('fopen').href=st.folder.link}
+  $('folderbox').hidden=!st.folder;if(st.folder){$('fopen').href=st.folder.link;$('fkeep').hidden=!st.folder.mac}
   const b=$('blogin');if(b)b.onclick=()=>claudeLogin(b,'e4');
 }
 async function refresh(){

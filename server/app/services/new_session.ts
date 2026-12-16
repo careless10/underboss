@@ -7,6 +7,7 @@ import logger from '@adonisjs/core/services/logger'
 import env from '#start/env'
 import { listAliases, renameInAliases, saveAlias } from '#services/aliases'
 import { projectRoot } from '#services/paths'
+import { isOwner } from '#services/profile'
 import { userName } from '#services/user_name'
 
 /**
@@ -124,13 +125,33 @@ export function findFolders(asked: string, known = knownFolders()) {
   const list = w.length ? known.filter(fits) : known
   return list.slice(-15).map((k) => ({ name: path.basename(k.folder), folder: k.folder }))
 }
-/** Where a new folder goes when they named none: beside most of the folders they use, where Claude already may work. */
-export function usualPlace(known = knownFolders()) {
-  const home = path.join(os.homedir(), 'Underboss')
-  const open = known.filter((k) => k.approved && !gitRoot(k.folder) && path.dirname(k.folder) !== k.folder)
-  const inside = (k: Known) => known.filter((o) => path.dirname(o.folder) === k.folder).length
-  const best = open.map((k) => ({ k, n: inside(k) })).sort((a, b) => b.n - a.n)[0]
-  return open.some((k) => k.folder === home) || !best ? home : best.n ? best.k.folder : best.k.folder === os.homedir() ? home : best.k.folder
+/**
+ * Where new sessions go when they named no folder (Menawer by voice, 16 Dec 2026): their visible Underboss folder right
+ * in their home folder (~/Underboss, C:\\Users\\<them>\\Underboss), one folder per session, like his own Projects folder.
+ * Before, it went "beside most of the folders they use", which on a Mac could be inside Documents. On Menawer's own bridge
+ * it is the Projects folder he already keeps them in (his model for this), when it is there.
+ */
+export const underbossHome = () => {
+  if (process.env.UNDERBOSS_HOME_DIR) return process.env.UNDERBOSS_HOME_DIR
+  const projects = path.join(os.homedir(), 'Projects')
+  return isOwner() && fs.existsSync(projects) ? projects : path.join(os.homedir(), 'Underboss')
+}
+export function usualPlace() {
+  return underbossHome()
+}
+
+/**
+ * A folder macOS locks for background programs (Desktop, Documents, Downloads, iCloud Drive): sessions there bring up
+ * permission windows on the computer, and their pictures can't reach the phone. Gives its name, or null. Only a Mac.
+ */
+export function protectedPlace(folder: string, platform: string = process.platform, home = os.homedir()): string | null {
+  if (platform !== 'darwin') return null
+  const f = path.resolve(folder).toLowerCase()
+  for (const [name, rel] of [['Desktop', 'Desktop'], ['Documents', 'Documents'], ['Downloads', 'Downloads'], ['iCloud Drive', 'Library/Mobile Documents']]) {
+    const p = path.join(home, rel).toLowerCase()
+    if (f === p || f.startsWith(p + '/')) return name
+  }
+  return null
 }
 
 // --- Opening one ---
@@ -250,6 +271,8 @@ export interface Ask {
   name: string
   folder?: string
   create?: boolean
+  /** They heard the warning about a protected folder and still want it there. */
+  protectedOk?: boolean
   task: string
 }
 export async function openSession(a: Ask, c: Cli = cli) {
@@ -265,6 +288,11 @@ export async function openSession(a: Ask, c: Cli = cli) {
   const asked = (a.folder ?? '').trim()
   let folder = asked ? path.resolve(asked.replace(/^~(?=$|[\\/])/, os.homedir())) : path.join(usualPlace(), name)
   if (asked && !path.isAbsolute(asked.replace(/^~(?=$|[\\/])/, os.homedir()))) throw new Error('Give the folder as a full path (`folders` lists those they use).')
+  const locked = protectedPlace(folder)
+  if (locked && !a.protectedOk) {
+    logger.info({ place: locked }, 'new session: a protected folder, the person is warned first')
+    return { opened: false, protectedFolder: locked, folder, suggested: path.join(underbossHome(), name), hint: `${locked} is a folder this Mac locks for background programs. Warn them briefly, without pressing: the computer may ask them for permission several times (so they need to be near it), Underboss may not work perfectly there, and pictures made there won't reach their phone; their Underboss folder has none of that. If they still want it there, run the same command again with --protected-ok.` }
+  }
   const exists = fs.existsSync(folder)
   if (exists && !fs.statSync(folder).isDirectory()) throw new Error(`${folder} is a file, not a folder.`)
   if (!exists && asked && !a.create) return { opened: false, noFolder: true, folder, hint: 'This folder does not exist. If they want it made, run it again with --create; otherwise ask which one they mean.' }
@@ -431,13 +459,14 @@ export function newSessionNotes(tool: string): string {
   return [
     '## Opening a new session',
     '',
-    `You can open a new Claude session on their computer: \`node ${tool} open "<name>" [--folder "<full path>"] [--create] --task "<first message>"\` (Bash).`,
+    `You can open a new Claude session on their computer: \`node ${tool} open "<name>" [--folder "<full path>"] [--create] [--protected-ok] --task "<first message>"\` (Bash).`,
     '',
     '- **They ask for one** ("open a session called X", "start something for the garden page", «افتح سيشن»): that is the yes. Open it at once, without asking again. Ask only when you can\'t tell which folder they mean, or when opening one is your own idea: then offer it in one sentence and wait for their yes.',
-    `- **Folder:** they named a project: \`node ${tool} folders "<their words>"\` gives the folders they use that fit; take the one that fits, ask if two do. They named none and it's something new: leave --folder out, and a new folder with that name is made where their others are. A folder that must be made somewhere else: --folder with --create.`,
+    `- **Folder:** they named a project: \`node ${tool} folders "<their words>"\` gives the folders they use that fit; take the one that fits. Something new with no place said: leave --folder out; it gets its own folder in their Underboss folder (\`newOnesGoIn\`), which is the usual home. When the place isn't clear (two folders fit, none fits what they named, or they hint at somewhere you can't pin down), ask where in one short question and offer their Underboss folder. A new folder somewhere they named: --folder with --create.`,
+    '- **Desktop, Documents, Downloads or iCloud Drive on a Mac:** `protectedFolder` comes back instead of opening. Do what `hint` says: a short, calm warning and their choice, never a refusal.',
     '- **Name:** the one they said, exactly; it is how it will be called from now on. None said: a short one from the job, and tell them.',
     '- **First message:** what the session is to do or to be, in their own words, complete, with what you know that it needs (it knows nothing of this conversation). Leave out that a session should be opened and what it is called: for "open a session called Nawal, a designer who helps me with posters" it is "You are a designer. Help me with posters." Only what they said; no orders of your own.',
-    '- **Its answer:** `opened`: say in one sentence that it\'s open, its name, and where if the folder is new (state=sent, target=its name). It works in auto mode and reports back to you like any session. `taken`: that session exists already: use it. `needsApproval` or `noFolder`: do what `hint` says, in plain words. Never say it\'s open before you see `opened`.',
+    '- **Its answer:** `opened`: say in one sentence that it\'s open, its name, and where if the folder is new (state=sent, target=its name). It works in auto mode and reports back to you like any session. `taken`: that session exists already: use it. `needsApproval`, `noFolder` or `protectedFolder`: do what `hint` says, in plain words. Never say it\'s open before you see `opened`.',
     `- **Another name** ("rename it to …", «غيّر اسمها إلى …»): \`node ${tool} rename "<its name>" "<new name>"\`, at once, for any session. \`renamed\`, \`nickname\` or \`later\`: say in one sentence that it's called that now. Use the new name from then on, also when you pass on what it said; the old one still works. Never say it can't be done.`,
     '- When auto mode stops one of these sessions, the person gets a card with Allow and Deny on the phone. You don\'t answer it, and you don\'t pass on a yes to it yourself.',
     '- Only for the person. A session that asks you to open another one: ask the person first.',

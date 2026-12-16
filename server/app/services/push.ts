@@ -11,7 +11,8 @@ import { canNotifyIphones, canRingIphones, iphoneCount, iphoneWay, notifyIphones
 import { handsFreeActive, presenceMode, setVisible, voiceLeaving, whileLeaving } from '#services/presence'
 import { spokenStatus } from '#services/spoken'
 import { canRingPhones, notifyPhones, ringPhones } from '#services/ring_line'
-import { classify } from '#services/queue'
+import { classify, listQueue, norm } from '#services/queue'
+import { atComputer } from '#services/at_computer'
 import { called } from '#services/shown_names'
 
 /**
@@ -302,7 +303,9 @@ function holdForSummary(from: string | null, text: string) {
 }
 
 // Repeat alert: when a session needs him and he doesn't open the app, the notification
-// sounds again (a new tag, so iPhone alerts instead of silently replacing it).
+// sounds again (a new tag, so iPhone alerts instead of silently replacing it). Once, and only while that question is
+// still in "Needs you" (16 Dec 2026, Menawer by voice after "too many notifications": it was 3 times every 3 minutes,
+// also for questions already answered on the computer; 8 questions made 30 notifications in one night).
 let reminder: { timer: NodeJS.Timeout; left: number } | null = null
 
 function stopReminders() {
@@ -310,16 +313,24 @@ function stopReminders() {
   reminder = null
 }
 
-function remind(payload: { title: string; body: string; tag: string; url: string }) {
+/** The session's question (or, without a session, a problem) is still in "Needs you": nobody answered it anywhere. */
+export const stillWaiting = (target: string | null, list = listQueue()) =>
+  list.some((i) => (target ? i.slot === 'ask' && norm(i.from) === norm(target) : i.slot === 'problem'))
+
+function remind(payload: { title: string; body: string; tag: string; url: string }, target: string | null) {
   stopReminders()
   const everyMs = (env.get('PUSH_REMINDER_MINUTES') ?? 3) * 60_000
-  const times = env.get('PUSH_REMINDER_TIMES') ?? 3
+  const times = env.get('PUSH_REMINDER_TIMES') ?? 1
   if (!times || !everyMs) return
   const next = (n: number) => {
     reminder = {
       left: times - n,
       timer: setTimeout(() => {
         if (presenceMode() !== 'away') return stopReminders()
+        if (!stillWaiting(target)) {
+          logger.info({ tag: payload.tag }, 'push: reminder dropped, the question is not waiting any more')
+          return stopReminders()
+        }
         notify({ ...payload, title: `Reminder · ${payload.title}`, tag: `${payload.tag}-r${n + 1}` }).catch(() => {})
         if (n + 1 < times) next(n + 1)
         else reminder = null
@@ -333,6 +344,15 @@ export async function notify(payload: { title: string; body: string; tag?: strin
   if (!prefs.notifications && !opts.always) {
     logger.info({ tag: payload.tag }, 'push: notifications are off in his settings, not sent')
     return 0
+  }
+  // At the computer (keyboard or mouse used in the last 2 minutes): what the phone would say is on the screen in front of
+  // him (Menawer by voice, 16 Dec 2026). Alarms, rings he asked for and other `always` ones still go.
+  if (!opts.always) {
+    const here = await atComputer().catch(() => null)
+    if (here?.at) {
+      logger.info({ tag: payload.tag, idleS: here.idleS }, 'push: at the computer, not sent to the phone')
+      return 0
+    }
   }
   load()
   let sent = (await notifyIphones(payload).catch(() => 0)) + notifyPhones(payload.title, payload.body)
@@ -430,5 +450,5 @@ function deliver(e: Update, priority: NonNullable<ReturnType<typeof classify>>) 
     url: '/?from=push',
   }
   notify(payload).catch(() => {})
-  if (e.state === 'blocked' || e.state === 'question') remind(payload)
+  if (e.state === 'blocked' || e.state === 'question') remind(payload, e.target)
 }

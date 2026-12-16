@@ -4,10 +4,10 @@
 //
 // Usage: node tools/new-session.mjs folders ["words"]
 //        node tools/new-session.mjs rename "<its name>" "<new name>"
-//        node tools/new-session.mjs open "<name>" [--folder "<full path>"] [--create] --task "<first message>"
+//        node tools/new-session.mjs open "<name>" [--folder "<full path>"] [--create] [--protected-ok] --task "<first message>"
 // Prints one JSON line. folders: {"ok":true,"folders":[{"name","folder"}],"newOnesGoIn":"…"}
 //   rename: {"ok":true,"renamed":true,"name"} | {"renamed":false,"later":true} | {"renamed":false,"nickname":"…"} | {"taken"|"several"|"notFound"…,"hint"}
-//   open: {"ok":true,"opened":true,"name","folder","newFolder"} | {"opened":false,"taken"|"noFolder"|"needsApproval"|"failed":true,"hint"}
+//   open: {"ok":true,"opened":true,"name","folder","newFolder"} | {"opened":false,"taken"|"noFolder"|"needsApproval"|"protectedFolder"|"failed":true,"hint"}
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -17,7 +17,7 @@ const out = (o, ok = true) => {
   process.stdout.write(JSON.stringify(o) + '\n')
   process.exit(ok ? 0 : 1)
 }
-const usage = () => out({ ok: false, error: 'Usage: new-session.mjs folders ["words"] | rename "<its name>" "<new name>" | open "<name>" [--folder "<full path>"] [--create] --task "<first message>"' }, false)
+const usage = () => out({ ok: false, error: 'Usage: new-session.mjs folders ["words"] | rename "<its name>" "<new name>" | open "<name>" [--folder "<full path>"] [--create] [--protected-ok] --task "<first message>"' }, false)
 const args = process.argv.slice(2)
 const op = args.shift()
 const body = { op }
@@ -31,6 +31,7 @@ if (op === 'folders') {
   while (args.length) {
     const a = args.shift()
     if (a === '--create') body.create = true
+    else if (a === '--protected-ok') body.protectedOk = true
     else if ((a === '--folder' || a === '--task') && args.length) body[a.slice(2)] = args.shift()
     else if (!a.startsWith('--') && body.name === undefined) body.name = a
     else usage()
