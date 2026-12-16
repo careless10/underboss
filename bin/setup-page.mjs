@@ -19,6 +19,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
+import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { hidePhoneCode, showPhoneCode } from './phone-code.mjs'
 import { bridgeUrl } from './port.mjs'
@@ -383,6 +384,19 @@ server.on('error', (e) => {
 // line with a tick. Steps: invite (filled in from ?code=), voice (included with credit), Claude's sign-in for the
 // helper (only when it's needed), the phone. Then the status page, with the button that opens their Underboss folder.
 // No template placeholders or backticks below: this whole page is one template string.
+// Getting the app, on the last step (16 Dec 2026, Menawer by voice: iPhone people see the TestFlight public link; Android
+// keeps its download page with the APK). Codes to scan with the phone's camera, made here like the pairing code
+// (bin/pair.mjs); none if the bridge's packages aren't there yet.
+const TESTFLIGHT = 'https://testflight.apple.com/join/tBrVeggK'
+const ANDROID_APP = 'https://underbossai.com/app/android'
+let appQr = null
+try {
+  const QR = createRequire(path.join(bin, '..', 'server', 'package.json'))('qrcode')
+  const svg = (u) => QR.toString(u, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' })
+  appQr = { iphone: await svg(TESTFLIGHT), android: await svg(ANDROID_APP) }
+} catch {}
+const bare = (u) => u.replace(/^https:\/\//, '')
+
 const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Underboss</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1024 1024'%3E %3Crect width='1024' height='1024' rx='200' fill='%230d0d0f'/%3E %3Cg transform='translate(512 504) scale(1.32) translate(-512 -504)'%3E %3Cpath fill='%23c9a46e' d='M304 545L331 425C340 385 365 366 400 366C444 366 472 400 512 400C552 400 580 366 624 366C659 366 684 385 693 425L720 545Z'/%3E %3Cpath fill='%237a5634' d='M304 545H720L729 585H295Z'/%3E %3Crect fill='%23c9a46e' x='195' y='605' width='634' height='38' rx='19'/%3E %3C/g%3E %3C/svg%3E"><style>
 :root{color-scheme:dark;--bg:#0d0d0f;--surface:#17171b;--text:#ece9e2;--muted:#a7a39b;--line:#2a2a2f;--acc:#9db0d3;--ink:#0d0d0f;--ok:#7fc49a;--warn:#e0b45c;--bad:#e0a35c}
@@ -403,6 +417,8 @@ button,.btn{display:block;text-align:center;text-decoration:none;margin-top:10px
 button.quiet,.btn.quiet{background:transparent;color:var(--acc);border:1px solid var(--line);font-weight:600}
 button:disabled{opacity:.5;cursor:default}.err{color:var(--bad);font-size:15px;margin-top:8px}a{color:var(--acc)}
 .qr{background:#fff;border-radius:16px;padding:14px;width:min(280px,80vw);margin:6px auto 12px}.qr svg{display:block;width:100%;height:auto}
+.getapp{border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin:0 0 14px}.getapp p{margin:4px 0}.appqr summary{cursor:pointer;color:var(--acc);margin-top:6px}
+.apps{display:flex;gap:18px;justify-content:center;flex-wrap:wrap}.apps figure{margin:8px 0 0;text-align:center;color:var(--muted)}.qr.sm{width:140px;padding:8px;border-radius:10px;margin:0 auto 6px}
 code{font:600 20px ui-monospace,Menlo,Consolas,monospace;letter-spacing:.04em;color:var(--text)}.center{text-align:center}
 .big{display:flex;align-items:center;gap:12px;margin-bottom:6px}.dot{width:14px;height:14px;border-radius:50%;background:var(--muted);flex:none}
 .dot.ok{background:var(--ok)}.dot.bad{background:var(--bad)}.dot.warn{background:var(--warn)}.big h2{margin:0;font:700 26px "Bodoni Moda",Didot,Georgia,serif}
@@ -452,7 +468,9 @@ code{font:600 20px ui-monospace,Menlo,Consolas,monospace;letter-spacing:.04em;co
 
 <section class="step" id="s4"><div class="head"><div class="num"><b>4</b></div><h2>Connect your phone</h2><span class="state"></span></div>
 <div class="body"><p id="wait">Starting Underboss on this computer…</p><button id="bstart" hidden>Try again</button>
-<div id="pair" hidden><p class="muted">No app yet? On your phone, go to <b>underbossai.com/app</b>.</p><p>On your phone, open the <b>Underboss</b> app, tap <b>Scan QR code</b> and point the phone at this code.</p>
+<div id="pair" hidden><div class="getapp"><p><b>No app on your phone yet?</b></p>
+<p>iPhone: <a href="${TESTFLIGHT}" target="_blank" rel="noopener"><b>${bare(TESTFLIGHT)}</b></a> (TestFlight) · Android: <a href="${ANDROID_APP}" target="_blank" rel="noopener"><b>${bare(ANDROID_APP)}</b></a></p>
+${appQr ? `<details class="appqr"><summary>Show codes to scan with your phone camera</summary><div class="apps"><figure><div class="qr sm">${appQr.iphone}</div>iPhone</figure><figure><div class="qr sm">${appQr.android}</div>Android</figure></div></details>` : ''}</div><p>On your phone, open the <b>Underboss</b> app, tap <b>Scan QR code</b> and point the phone at this code.</p>
 <figure class="art"><svg viewBox="0 0 480 300" role="img" aria-label="In the Underboss app on your phone, tap Scan QR code, then point it at the code on this screen" xmlns="http://www.w3.org/2000/svg">
 <rect x="40" y="18" width="150" height="266" rx="24" fill="#141418" stroke="#4a4a52" stroke-width="2"/><rect x="92" y="26" width="46" height="8" rx="4" fill="#26262d"/>
 <path d="M95 92l3-12c1-4 3.5-6 7-6 4.4 0 7.2 3.4 11.2 3.4s6.8-3.4 11.2-3.4c3.5 0 6 2 7 6l3 12z" fill="#c9a46e"/><rect x="91" y="94" width="50" height="5" rx="2.5" fill="#c9a46e"/>
