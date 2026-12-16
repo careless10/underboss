@@ -29,17 +29,32 @@ const subFile = () => path.join(dir(), 'push-subscriptions.json')
 
 let vapid: { publicKey: string; privateKey: string } | null = null
 let subs: PushSubscription[] = []
-// His own switches (the app's Settings › Notifications), kept on disk. Both on unless he turns
-// them off. Notifications off: nothing is pushed to any device. Rings off: the bridge never rings;
+// His own switches (the app's Settings › Notifications), kept on disk. Rings on; notifications on
+// unless turned off, and off on a new install (firstPrefs). Notifications off: nothing is pushed to any device. Rings off: the bridge never rings;
 // what would have rung goes out as a notification instead (if those are on). `always` (the Settings
 // test buttons, reminders he set himself) goes out either way.
 export type NotifyPrefs = { notifications: boolean; rings: boolean }
 const prefsFile = () => path.join(dir(), 'notify-prefs.json')
+/**
+ * The first switches on a computer with none saved (16 Dec 2026, Menawer by voice: "notifications off by default for new
+ * users; they turn them on only if they want"). A computer that already had a phone signed in keeps them on, as it had
+ * them, so an update changes nothing for anyone using it. Rings stay on: they only come when the person asked ("call me
+ * back"). Written once, so it can't flip later when a phone signs in.
+ */
+export const firstPrefs = (phoneSignedInBefore: boolean): NotifyPrefs => ({ notifications: phoneSignedInBefore, rings: true })
 let prefs: NotifyPrefs = { notifications: true, rings: true }
 try {
   const saved = JSON.parse(fs.readFileSync(prefsFile(), 'utf8'))
   prefs = { notifications: saved.notifications !== false, rings: saved.rings !== false }
-} catch {}
+} catch (e) {
+  if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') {
+    prefs = firstPrefs(fs.existsSync(path.join(dir(), 'paired.json')))
+    try {
+      fs.mkdirSync(dir(), { recursive: true })
+      fs.writeFileSync(prefsFile(), JSON.stringify(prefs))
+    } catch {}
+  }
+}
 export const notifyPrefs = (): NotifyPrefs => ({ ...prefs })
 export function setNotifyPrefs(next: Partial<NotifyPrefs>): NotifyPrefs {
   prefs = {
