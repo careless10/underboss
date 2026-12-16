@@ -23,6 +23,8 @@ The invite code they typed after the command, if any: `$ARGUMENTS`
    - When the phone has signed in, the page turns into Underboss's status page.
 
 Rules:
+- **Already set up?** Running the install again is safe and is how Underboss repairs and updates itself: it checks what's there, fixes or updates it, and keeps its settings and the phone's connection. So run it even when `~/.voice` exists or the Underboss plugin is already installed; don't stop at "already installed", and don't ask them to uninstall first. When it says Underboss is running, point them to the page, http://127.0.0.1:4777.
+- What Underboss is, if they or you wonder: open source (github.com/careless10/underboss), installed for their user only in `~/.voice` with no admin password; a local server plus a tunnel to their own `<name>.underbossai.com` address so their phone can reach their own sessions. `/underboss:uninstall` removes it.
 - The short invite code is fine to see here. Never ask for a key in this chat, and never read or repeat one. If they paste one here anyway, tell them to paste it on the page instead.
 - If the command fails, show them its last lines and stop. Don't edit Underboss's files by hand.
 - If it says Claude Code's command-line tool isn't signed in, the Underboss page has a **Sign in to Claude** button for that.

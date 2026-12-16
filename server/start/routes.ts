@@ -219,6 +219,20 @@ router
         router.post('reminders/:id/scheduled', [RemindersController, 'scheduled']).where('id', /^[0-9a-f-]{36}$/)
         // What sessions are called on the screens, and another name for one (services/shown_names.ts, new_session.ts).
         router.get('names', async () => ({ names: (await import('#services/shown_names')).shownNames() }))
+        // Respawn: restart a background session with all its history (16 Dec 2026; services/new_session.ts).
+        router.post('sessions/respawn', async ({ request, response }) => {
+          const name = String(request.input('name') ?? '')
+          if (isHidden(name)) return response.conflict({ error: 'This session is hidden. Show it again in Sessions first.' })
+          const { respawnSession } = await import('#services/new_session')
+          try {
+            const r = await respawnSession({ name, app: true })
+            if ('notFound' in r) return response.notFound({ error: 'This session is not there any more.' })
+            if ('respawned' in r && !r.respawned && !('queued' in r)) return response.conflict({ error: r.hint })
+            return { ok: true, queued: 'queued' in r && Boolean(r.queued), name: 'name' in r ? r.name : undefined }
+          } catch (e) {
+            return response.conflict({ error: (e as Error).message })
+          }
+        })
         router.post('sessions/rename', async ({ request, response }) => {
           const { renameSession } = await import('#services/new_session')
           try {
@@ -522,6 +536,11 @@ router.post('/local/new-session', async ({ request, response }) => {
     } catch (e) {
       return response.status(409).send({ error: (e as Error).message })
     }
+  }
+  if (request.input('op') === 'respawn') {
+    if (isHidden(text('name'))) return response.conflict({ error: `${text('name')} is hidden in the Underboss app; show it again in Sessions first.` })
+    const { respawnSession } = await import('#services/new_session')
+    return respawnSession({ name: text('name') }).catch((e) => response.status(409).send({ error: (e as Error).message }))
   }
   return openSession({ name: text('name'), folder: text('folder'), create: request.input('create') === true, protectedOk: request.input('protectedOk') === true, task: text('task') }).catch((e) => response.status(409).send({ error: e.message }))
 })

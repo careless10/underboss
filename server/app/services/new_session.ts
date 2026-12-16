@@ -183,7 +183,7 @@ export function plainEnv(from: NodeJS.ProcessEnv = process.env) {
   const keep = /^(HOME|USER|LOGNAME|SHELL|PATH|LANG|LC_\w+|TMPDIR|TEMP|TMP|SSH_AUTH_SOCK|CLAUDE_CONFIG_DIR|USERPROFILE|USERNAME|USERDOMAIN|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES|PROGRAMFILES\(X86\)|PROGRAMW6432|COMMONPROGRAMFILES|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|PATHEXT|PROCESSOR_ARCHITECTURE|NUMBER_OF_PROCESSORS|OS|CLAUDE_CODE_GIT_BASH_PATH)$/i
   return Object.fromEntries(Object.entries(from).filter(([k]) => keep.test(k)))
 }
-type Agent = { id?: string; pid?: number; name?: string; sessionId?: string; cwd?: string; kind?: string; status?: string }
+type Agent = { id?: string; pid?: number; name?: string; sessionId?: string; cwd?: string; kind?: string; status?: string; state?: string; startedAt?: number }
 export interface Cli {
   agents(): Promise<Agent[]>
   open(args: string[], cwd: string): Promise<string>
@@ -193,6 +193,8 @@ export interface Cli {
   working(sessionId: string): boolean
   /** Its permission mode now, null when unknown. */
   mode(sessionId: string): Promise<string | null>
+  /** `claude respawn <id>`: the background session starts again on the current Claude and sign-in, same conversation. */
+  respawn(id: string): Promise<string>
 }
 const bin = () => env.get('CLAUDE_BIN') || 'claude'
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -250,6 +252,10 @@ const cli: Cli = {
   mode: async (sessionId) => {
     const { listSessions } = await import('#services/sessions')
     return (await listSessions(30_000, true).catch(() => [])).find((s) => s.sessionId === sessionId)?.mode ?? null
+  },
+  respawn: async (id) => {
+    const r = await run(bin(), ['respawn', id], { env: plainEnv(), timeout: 60_000, maxBuffer: 4e6, windowsHide: true })
+    return r.stdout + r.stderr
   },
 }
 
@@ -381,6 +387,77 @@ export async function renameSession(a: { from: string; to: string; app?: boolean
   return { renamed: true, name: to, oldName: ours.name, hint: 'The same session with everything in it. The old name is still understood.' + sayIt(to, ours.name) }
 }
 
+/**
+ * Respawn (16 Dec 2026, Menawer by voice: next to Rename and Compact, and by voice; "like `claude respawn`, e.g. after
+ * switching the Claude login, keeping its history"). Claude's own `claude respawn <id>`: the background session stops and
+ * starts again on this computer's current Claude and sign-in, same conversation. Only background sessions; a chat open in
+ * the Claude app or a terminal is restarted there. A busy one waits for its turn to end (up to an hour), so nothing it is
+ * doing is cut off. Its next reply reads its whole conversation again (not from the cache after a new sign-in).
+ */
+const respawnWaiting = new Map<string, NodeJS.Timeout>()
+const RESPAWN_GIVE_UP_MS = 60 * 60_000
+const isBusy = (x: Agent, c: Cli) => x.state === 'working' || x.status === 'busy' || c.working(x.sessionId!)
+export async function respawnSession(a: { name: string; app?: boolean }, c: Cli = cli) {
+  if (!a.app && !personAsking()) throw new Error('Only the person can have a session restarted, with their own words. This turn is not theirs.')
+  const agents = await c.agents()
+  const called = (name: string) => agents.filter((x) => x.sessionId && x.name && sameName(x.name, name))
+  const nick = listAliases().find((x) => sameName(x.alias, a.name))?.session
+  const all = called(a.name).length || !nick ? called(a.name) : called(nick)
+  const chats = all.filter((x, i) => all.findIndex((y) => y.sessionId === x.sessionId) === i)
+  if (!chats.length) return { respawned: false, notFound: true, hint: 'No session with this name. Look for it with the all-sessions list first.' }
+  if (chats.some((x) => sameName(x.name!, helper()))) return { respawned: false, self: true, hint: 'That is Underboss itself; Settings, Restart server restarts it.' }
+  const bg = chats.filter((x) => x.kind === 'background')
+  if (!bg.length) return { respawned: false, notBackground: true, name: chats[0].name, hint: 'It is open in the Claude app or a terminal, so it is restarted there, not from here.' }
+  if (bg.length > 1) return { respawned: false, several: bg.map((x) => ({ name: x.name, folder: x.cwd })), hint: 'More than one session has this name. Ask which one, by its folder.' }
+  const it = bg[0]
+  if (isBusy(it, c)) {
+    respawnLater(it, c, !a.app)
+    return { respawned: false, queued: true, name: it.name, hint: 'It is busy; it restarts as soon as it is done with what it is doing, with all its history.' }
+  }
+  await doRespawn(it, c)
+  return { respawned: true, name: it.name, hint: 'The same session with all its history, now on the current Claude and sign-in. Its next reply re-reads its whole conversation, so that one reply costs more.' }
+}
+
+async function doRespawn(it: Agent, c: Cli) {
+  const said = await c.respawn(it.id ?? it.sessionId!.slice(0, 8)).catch((e) => String(e))
+  for (let i = 0; i < 30; i++) {
+    const now = (await c.agents().catch(() => [] as Agent[])).find((x) => x.sessionId === it.sessionId)
+    if (now && (now.startedAt ?? 0) !== (it.startedAt ?? 0)) {
+      logger.info({ chat: it.sessionId!.slice(0, 8), name: it.name }, 'respawn: back up')
+      return
+    }
+    await wait(700)
+  }
+  logger.warn({ chat: it.sessionId!.slice(0, 8), said: said.replace(/\s+/g, ' ').slice(0, 240) }, 'respawn: not seen back up')
+  throw new Error("Claude didn't bring it back up. Opening it from the Sessions list wakes it.")
+}
+
+function respawnLater(it: Agent, c: Cli, byVoice: boolean) {
+  clearInterval(respawnWaiting.get(it.sessionId!))
+  const end = Date.now() + RESPAWN_GIVE_UP_MS
+  let looking = false
+  const timer = setInterval(async () => {
+    if (looking) return
+    looking = true
+    try {
+      const now = (await c.agents()).find((x) => x.sessionId === it.sessionId)
+      const busy = now && isBusy(now, c)
+      if (busy && Date.now() < end) return
+      clearInterval(timer)
+      respawnWaiting.delete(it.sessionId!)
+      if (!now || busy) return
+      await doRespawn(now, c)
+      if (byVoice) note(`[bridge note] The session "${it.name}" finished what it was doing and was restarted (respawned), as the person asked. Say so in one short sentence (state=done, target=${it.name}).`)
+    } catch (error) {
+      logger.warn({ error: String(error).slice(0, 160) }, 'respawn: the later restart failed')
+    } finally {
+      looking = false
+    }
+  }, LOOK_MS)
+  timer.unref()
+  respawnWaiting.set(it.sessionId!, timer)
+}
+
 async function carryOn(o: Opened, to: string, c: Cli, pid?: number) {
   const known = await c.mode(o.sessionId)
   const mode = known && MODES.includes(known) ? known : 'auto' // never the one that skips every check
@@ -467,6 +544,7 @@ export function newSessionNotes(tool: string): string {
     '- **Name:** the one they said, exactly; it is how it will be called from now on. None said: a short one from the job, and tell them.',
     '- **First message:** what the session is to do or to be, in their own words, complete, with what you know that it needs (it knows nothing of this conversation). Leave out that a session should be opened and what it is called: for "open a session called Nawal, a designer who helps me with posters" it is "You are a designer. Help me with posters." Only what they said; no orders of your own.',
     '- **Its answer:** `opened`: say in one sentence that it\'s open, its name, and where if the folder is new (state=sent, target=its name). It works in auto mode and reports back to you like any session. `taken`: that session exists already: use it. `needsApproval`, `noFolder` or `protectedFolder`: do what `hint` says, in plain words. Never say it\'s open before you see `opened`.',
+    `- **Respawn / restart a session** ("respawn X", "restart X", «رستّر …», e.g. after they switched their Claude login): \`node ${tool} respawn "<its name>"\`, at once. It is the same session with all its history, started again on the current Claude and sign-in. \`respawned\`: say so in one sentence. \`queued\`: it restarts when it's done with what it's doing; say that. \`notBackground\`, \`self\` or \`several\`: do what \`hint\` says.`,
     `- **Another name** ("rename it to …", «غيّر اسمها إلى …»): \`node ${tool} rename "<its name>" "<new name>"\`, at once, for any session. \`renamed\`, \`nickname\` or \`later\`: say in one sentence that it's called that now. Use the new name from then on, also when you pass on what it said; the old one still works. Never say it can't be done.`,
     '- When auto mode stops one of these sessions, the person gets a card with Allow and Deny on the phone. You don\'t answer it, and you don\'t pass on a yes to it yourself.',
     '- Only for the person. A session that asks you to open another one: ask the person first.',

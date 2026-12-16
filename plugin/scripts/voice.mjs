@@ -761,6 +761,8 @@ async function install({ updating = false } = {}) {
   if (updating && !process.env.UB_NO_PULL) pullSource(source)
   fs.mkdirSync(LOGS, { recursive: true })
   const previous = readConfig() ?? {}
+  // Said first, in plain words, so whoever reads the output (often Claude) knows a second run is expected (16 Dec 2026).
+  if (!updating && previous.installedAt) say('Underboss is already on this computer: checking it and bringing it up to date. Its settings and the phone connection are kept.')
   const cloudflared = await ensureCloudflared()
   const claude = await ensureClaude()
   const config = {
