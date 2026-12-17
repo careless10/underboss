@@ -402,7 +402,8 @@ router.post('/local/compact', async ({ request, response }) => {
   const r = await startCompact(name, 'voice')
   return r.ok ? { ok: true, queued: r.queued } : response.conflict({ error: r.error })
 })
-// Codex agents (services/codex_agents.ts; the coordinator's `node tools/codex-agents.mjs`): list them, or send one his words.
+// Codex agents (services/codex_agents.ts; the coordinator's `node tools/codex-agents.mjs`): list them, read what one said last,
+// send one his words, or open a new one.
 router.post('/local/codex-agents', async ({ request, response }) => {
   if (!isLocal(request)) return response.forbidden({ error: 'Local only' })
   const { codexAgents } = await import('#services/codex_agents')
@@ -416,6 +417,7 @@ router.post('/local/codex-agents', async ({ request, response }) => {
         others: all.filter((x) => !x.live).map(({ name, project, restingSince }) => ({ name, project, lastUsed: day(restingSince) })),
       }
     }
+    if (request.input('op') === 'last') return await codexAgents.last(String(request.input('name') ?? ''), Number(request.input('count') ?? 1) || 1, Number(request.input('chars') ?? 3000) || 3000)
     if (request.input('op') === 'send') return await codexAgents.send({ name: String(request.input('name') ?? ''), text: String(request.input('text') ?? ''), write: request.input('write') === true })
     if (request.input('op') === 'new')
       return await codexAgents.start({
@@ -426,7 +428,7 @@ router.post('/local/codex-agents', async ({ request, response }) => {
         create: request.input('create') === true,
         protectedOk: request.input('protectedOk') === true,
       })
-    return response.badRequest({ error: 'op is list, send or new' })
+    return response.badRequest({ error: 'op is list, last, send or new' })
   } catch (e) {
     return response.conflict({ error: (e as Error).message })
   }

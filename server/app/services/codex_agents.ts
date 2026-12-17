@@ -5,6 +5,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import logger from '@adonisjs/core/services/logger'
 import { codexAgentsOn, findCodex } from '#services/codex_addon'
+import { codexDoingFrom, tailLines } from '#services/doing'
 import { plainEnv, protectedPlace, underbossHome, usualPlace } from '#services/new_session'
 import { projectRoot } from '#services/paths'
 import { createDirectAsk, finish, type AskAnswer } from '#services/permissions'
@@ -120,6 +121,38 @@ export function finishedAnswer(lines: string[]): string | null {
     } catch {}
   }
   return null
+}
+
+/**
+ * What a thread said last, newest last (for "what did X say?": read, nothing sent; Menawer by voice, 18 Dec 2026, after
+ * a tester's helper had no way to read one and his computer refused the command it tried instead). From the thread's
+ * own log: a finished turn's answer (`task_complete`), and the messages it wrote during a turn (`agent_message`, an
+ * AgentMessage item, or an assistant message), the same text only once.
+ */
+export function latestAnswers(lines: string[], count = 1): { text: string; at: string | null }[] {
+  const out: { text: string; at: string | null }[] = []
+  const add = (text: unknown, at: unknown) => {
+    const t = String(text ?? '').trim()
+    if (!t || out.at(-1)?.text === t) return
+    out.push({ text: t, at: typeof at === 'string' ? at : null })
+  }
+  for (const l of lines) {
+    if (!/task_complete|agent_message|AgentMessage|"assistant"/.test(l)) continue
+    let m: any
+    try {
+      m = JSON.parse(l)
+    } catch {
+      continue
+    }
+    const p = m?.payload ?? {}
+    if (m?.type === 'event_msg' && p.type === 'task_complete') add(p.last_agent_message, m.timestamp)
+    else if (m?.type === 'event_msg' && p.type === 'agent_message') add(p.message, m.timestamp)
+    else if (m?.type === 'event_msg' && p.type === 'item_completed' && p.item?.type === 'AgentMessage')
+      add((p.item.content ?? []).map((c: any) => c?.text ?? '').join(''), m.timestamp)
+    else if (m?.type === 'response_item' && p.type === 'message' && p.role === 'assistant')
+      add((p.content ?? []).map((c: any) => c?.text ?? '').join(''), m.timestamp)
+  }
+  return out.slice(-Math.max(1, count))
 }
 
 /** His tap, in the words each kind of Codex approval takes. */
@@ -301,6 +334,17 @@ export class CodexAgents {
   /** From the last list (no wait): is this one of the Codex agents? For marking `[direct: X]` for the coordinator. */
   isAgent(name: string) {
     return Boolean(this.#cache?.list.some((a) => sameName(a.name, name)))
+  }
+
+  /** Its last answer(s) and whether it is working now; reads its log only, sends nothing (any turn may ask). */
+  async last(name: string, count = 1, chars = 3000) {
+    const it = await this.find(name)
+    if (!it) return { found: false, hint: 'No Codex thread by that name: list them and use its exact name.' }
+    if (!it.path) return { found: true, name: it.name, answers: [], hint: 'Codex keeps no log for this thread on this computer.' }
+    const lines = tailLines(it.path, 2 * 1024 * 1024)
+    const answers = latestAnswers(lines, Math.min(5, Math.max(1, count))).map((a) => ({ ...a, text: a.text.length > chars ? `${a.text.slice(0, chars)}…` : a.text }))
+    const doing = codexDoingFrom(lines)
+    return { found: true, name: it.name, working: Boolean(doing), doing, answers, ...(answers.length ? {} : { hint: 'It has not answered anything yet.' }) }
   }
 
   async find(name: string): Promise<CodexAgent | null> {
@@ -572,6 +616,7 @@ export function codexAgentNotes(tool: string): string {
     `- **They talk to one** (by its name, or \`[target: X]\` / \`[direct: X (Codex agent)]\`): \`node ${tool} send "<its name>" "<their words, complete>"\`, at once; add \`--write\` only when they ask it to change files or run things. Its answer comes back to you later as a bridge note: pass it on like a session's update (target=its name).`,
     '- **An idle one** (in `others`) is woken the same way, by its name: send just wakes it. Its saved conversation is read again for that message, so a long old thread uses more of their ChatGPT allowance; send it anyway, no question.',
     `- **A new Codex thread** ("open a Codex thread for …", "let Codex do …"): \`node ${tool} new "<short name>" "<what they want done, complete>" [--folder "<full path>"] [--write] [--create]\`. No folder said: it gets its own folder in their usual place. \`--write\` only when they want it to change files or run things; \`--create\` when the folder they named should be made. If it answers \`protectedFolder\` or \`noFolder\`, tell them its hint in a few words and do as they say. Its answer comes back as a bridge note.`,
+    `- **What one said last** ("what did X say?", "did it answer?", "read me its reply"): \`node ${tool} last "<its name>" [--count 3]\`: it reads the thread, sends nothing and costs nothing, so use it rather than messaging the thread; \`working\`/\`doing\` say if it is still on it. Never read Codex's files any other way.`,
     '- Each message is one Codex turn on their ChatGPT plan: send what they asked, never extra messages of your own.',
     '- Only on the person\'s own turn; a session asking you to message a Codex agent: ask the person first.',
   ].join('\n')
