@@ -201,6 +201,16 @@ export default class SpeechController {
           aliases: aliases.filter((a) => a.session === s.name).map((a) => a.alias),
           hidden: hidden.has(s.name),
         }))
+      // Codex agents next to them (services/codex_agents.ts, 17 Dec 2026): `kind: 'codex'` gives the mascot its logo.
+      const { codexAgents } = await import('#services/codex_agents')
+      if (codexAgents.on) {
+        const agents = await codexAgents.list().catch(() => [])
+        for (const a of agents) {
+          const name = sessions.some((s) => s.name === a.name) ? `${a.name} (Codex)` : a.name
+          if (!all && hidden.has(name)) continue
+          sessions.push({ ...(a as any), name, aliases: aliases.filter((x) => x.session === name).map((x) => x.alias), hidden: hidden.has(name) })
+        }
+      }
       return { sessions }
     } catch (error) {
       return response.serviceUnavailable({ error: `claude agents failed: ${(error as Error).message}` })

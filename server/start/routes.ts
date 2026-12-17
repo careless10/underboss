@@ -402,6 +402,35 @@ router.post('/local/compact', async ({ request, response }) => {
   const r = await startCompact(name, 'voice')
   return r.ok ? { ok: true, queued: r.queued } : response.conflict({ error: r.error })
 })
+// Codex agents (services/codex_agents.ts; the coordinator's `node tools/codex-agents.mjs`): list them, or send one his words.
+router.post('/local/codex-agents', async ({ request, response }) => {
+  if (!isLocal(request)) return response.forbidden({ error: 'Local only' })
+  const { codexAgents } = await import('#services/codex_agents')
+  if (!codexAgents.on) return response.notFound({ error: 'Codex agents are not on for this computer.' })
+  try {
+    if (request.input('op') === 'list') {
+      const all = await codexAgents.list(true)
+      const day = (ms: number | null) => (ms ? new Date(ms).toISOString().slice(0, 10) : null)
+      return {
+        agents: all.filter((x) => x.live).map(({ name, open, activity, project }) => ({ name, open, working: activity === 'working', project })),
+        others: all.filter((x) => !x.live).map(({ name, project, restingSince }) => ({ name, project, lastUsed: day(restingSince) })),
+      }
+    }
+    if (request.input('op') === 'send') return await codexAgents.send({ name: String(request.input('name') ?? ''), text: String(request.input('text') ?? ''), write: request.input('write') === true })
+    if (request.input('op') === 'new')
+      return await codexAgents.start({
+        name: String(request.input('name') ?? ''),
+        text: String(request.input('text') ?? ''),
+        folder: request.input('folder') ? String(request.input('folder')) : undefined,
+        write: request.input('write') === true,
+        create: request.input('create') === true,
+        protectedOk: request.input('protectedOk') === true,
+      })
+    return response.badRequest({ error: 'op is list, send or new' })
+  } catch (e) {
+    return response.conflict({ error: (e as Error).message })
+  }
+})
 // A plain notification (no call): `{ title, body }`.
 router.post('/local/notify', async ({ request, response }) => {
   if (!isLocal(request)) return response.forbidden({ error: 'Local only' })

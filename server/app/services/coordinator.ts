@@ -7,6 +7,7 @@ import { NEWS, chatName, chatNotes } from '#services/chat_names'
 import { heardLimits } from '#services/claude_limits'
 import restaurants, { restaurantNotes } from '#services/restaurants'
 import codexAddon, { codexNotes } from '#services/codex_addon'
+import { codexAgents, codexAgentNotes } from '#services/codex_agents'
 import whatsapp, { draftChoices, whatsappNotes } from '#services/whatsapp'
 import { aboutThem, isOwner, phoneWords, profileStamp, writingRule } from '#services/profile'
 import { CONNECTORS, claudeAccount, connectorSettings, connectorTools, connectorsOn, elsewhere, fresh, freshStatus, keepOwn, lookedAt, mailAndCalendar, namedServers, readStatus } from '#services/connectors'
@@ -290,6 +291,8 @@ class Coordinator {
 
     // The yes or no to a WhatsApp message is ours to act on, also when the app addresses it to that session.
     if (whatsapp.waiting) text = text.replace(`[target: ${whatsapp.config?.session}]`, '[about the WhatsApp message]').replace(`[direct: ${whatsapp.config?.session}]`, '[about the WhatsApp message, or else for that session]')
+    // A Codex agent is reached with its own tool, not SendMessage: say which kind it is (services/codex_agents.ts).
+    text = text.replace(/^\[(target|direct): ([^\]]+)\]/, (all, tag, name) => (codexAgents.on && codexAgents.isAgent(name) ? `[${tag}: ${name} (Codex agent)]` : all))
     const turn: TurnRecord = { id, text, source, status: 'queued', createdAt: Date.now() }
     this.#lastActivity = Date.now()
     clearTimeout(this.#compactTimer)
@@ -433,9 +436,11 @@ class Coordinator {
       `\n\n${featureNotes()}\n` +
       (whatsapp.available ? `\n${whatsappNotes(tool('whatsapp.mjs'))}\n` : '') +
       (restaurants.available ? `\n${restaurantNotes(tool('restaurants.mjs'))}\n` : '') +
-      (codexAddon.available ? `\n${codexNotes(tool('codex.mjs'))}\n` : '') +
+      // The older add-on (skill scripts) only where the Codex agents aren't on: one way to Codex for the helper.
+      (codexAddon.available && !codexAgents.on ? `\n${codexNotes(tool('codex.mjs'))}\n` : '') +
       (installedVersion() ? `\n${updateNotes(tool('update.mjs'))}\n` : '') +
-      (newSessionsOn() ? `\n${newSessionNotes(tool('new-session.mjs'))}\n` : '')
+      (newSessionsOn() ? `\n${newSessionNotes(tool('new-session.mjs'))}\n` : '') +
+      (codexAgents.on ? `\n${codexAgentNotes(tool('codex-agents.mjs'))}\n` : '')
 
     // Only these may run; with --permission-mode dontAsk everything else is denied
     // without a prompt. The coordinator cannot approve anything for other sessions.
@@ -454,7 +459,8 @@ class Coordinator {
       `Bash(node ${phone}:*)`,
       `Bash(node ${unheard}:*)`,
       ...(isOwner() ? [] : [`Bash(node ${about}:*)`, `Bash(node ${tool('revive.mjs')}:*)`]),
-      ...(codexAddon.available ? [`Bash(node ${tool('codex.mjs')}:*)`] : []),
+      ...(codexAddon.available && !codexAgents.on ? [`Bash(node ${tool('codex.mjs')}:*)`] : []),
+      ...(codexAgents.on ? [`Bash(node ${tool('codex-agents.mjs')}:*)`] : []),
       `Bash(python3 ${home}/.claude/${revive}:*)`,
       `Bash(python3 ~/.claude/${revive}:*)`,
       `Bash(python3 -I ${home}/.claude/${revive}:*)`,

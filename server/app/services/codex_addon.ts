@@ -87,6 +87,10 @@ function findCodexWindows(pathVar: string, h: string): string | null {
   return fs.existsSync(npm) ? npm : null
 }
 
+// Everyone with Codex on this computer since 17 Dec 2026 (Menawer by voice, after a tester heard that open threads answer
+// only in the Codex app: "turn on the newer Codex agents for testers"); before, his own bridge only. CODEX_AGENTS=off hides it.
+export const codexAgentsOn = () => process.env.CODEX_AGENTS !== 'off' && Boolean(findCodex())
+
 /** Where people have the `codex` command: on the PATH, the usual install folders, or inside the ChatGPT or Codex app. */
 export function findCodex(pathVar = process.env.PATH ?? '', h = home()): string | null {
   if (process.env.CODEX_BIN) return fs.existsSync(process.env.CODEX_BIN) ? process.env.CODEX_BIN : null
@@ -391,6 +395,7 @@ export function codexNotes(tool: string): string {
 }
 
 /** For the feature list: null where this computer doesn't have it. */
-export const codexState = () => (codexAddon.available ? (codexAddon.on ? '' : 'Not set up yet: offer it when they mention Codex.') : null)
+// Codex agents (codex_agents.ts) need no setting up, so with them on the add-on has nothing to offer.
+export const codexState = () => (codexAgentsOn() ? '' : codexAddon.available ? (codexAddon.on ? '' : 'Not set up yet: offer it when they mention Codex.') : null)
 featureState('codex', codexState)
 

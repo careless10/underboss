@@ -154,6 +154,11 @@ export async function resolveSession(said: string): Promise<
   try {
     sessions = await listSessions(10_000, true)
   } catch {}
+  // Codex agents (services/codex_agents.ts) can be talked to directly too; the coordinator sends to them.
+  try {
+    const { codexAgents } = await import('#services/codex_agents')
+    if (codexAgents.on) for (const a of await codexAgents.list()) if (!sessions.some((s) => s.name === a.name)) sessions.push({ name: a.name, live: true })
+  } catch {}
   // Sessions he hid in the Voice app can't be picked; say so if he names one exactly.
   const hidden = new Set(listHidden())
   const hiddenOne = sessions.find((s) => hidden.has(s.name) && norm(s.name) === q)?.name ?? listAliases().find((a) => hidden.has(a.session) && norm(a.alias) === q)?.session

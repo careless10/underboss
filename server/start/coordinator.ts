@@ -47,6 +47,11 @@ restaurants.wire({
   open: (url, title) => Boolean(phoneOpen({ action: 'link', url, title })),
 })
 
+// Codex agents next to the Claude sessions (services/codex_agents.ts): their answers come back as bridge notes.
+import('#services/codex_agents')
+  .then((m) => m.codexAgents.wire({ note: (t) => coordinator.note(t), personAsking: () => coordinator.personAsking }))
+  .catch(() => {})
+
 // Codex, the optional add-on (services/codex_addon.ts).
 codexAddon.wire({
   spokeAfter: (at) => coordinator.spokeAfter(at),
