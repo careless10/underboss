@@ -52,6 +52,20 @@ import('#services/codex_agents')
   .then((m) => m.codexAgents.wire({ note: (t) => coordinator.note(t), personAsking: () => coordinator.personAsking }))
   .catch(() => {})
 
+// The line under each working robot (services/doing.ts): from the lists the phone last asked for, so nothing runs
+// while nobody looks.
+import('#services/doing')
+  .then(async (m) => {
+    const hub = (await import('#services/event_hub')).default
+    const { lastSessions } = await import('#services/sessions')
+    const { codexAgents } = await import('#services/codex_agents')
+    m.doingWatch.wire({
+      working: () => m.workingOf(lastSessions(60_000) ?? [], codexAgents.on ? (codexAgents.cached(60_000) ?? []) : []),
+      publish: (doing) => hub.publish({ type: 'agents.doing', doing }, { replay: false }),
+    })
+  })
+  .catch(() => {})
+
 // Codex, the optional add-on (services/codex_addon.ts).
 codexAddon.wire({
   spokeAfter: (at) => coordinator.spokeAfter(at),

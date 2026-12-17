@@ -127,6 +127,8 @@ function liveState(sessionId: string) {
 }
 
 let cache: { at: number; list: SessionSummary[] } | null = null
+/** The running sessions as last listed, if that was within `maxAgeMs` (null otherwise); starts nothing (services/doing.ts). */
+export const lastSessions = (maxAgeMs: number) => (cache && Date.now() - cache.at < maxAgeMs ? cache.list : null)
 let allCache: { at: number; list: SessionSummary[] } | null = null
 
 /** Running sessions; with `all`, closed ones too (for the Sessions tab and aliases). */

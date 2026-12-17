@@ -262,6 +262,11 @@ export class CodexAgents {
    * The agents, then his idle threads (`live: false`), fresh every 10 s at most. All interactive threads, newest change
    * first, page by page: Claude transcripts Codex imported fill most of them, so the newest 80 alone hid his own.
    */
+  /** The agents as last listed, if that was within `maxAgeMs`; asks Codex nothing (services/doing.ts). */
+  cached(maxAgeMs: number): CodexAgent[] | null {
+    return this.#cache && Date.now() - this.#cache.at < maxAgeMs ? this.#cache.list : null
+  }
+
   async list(force = false): Promise<CodexAgent[]> {
     if (!this.on) return []
     if (!force && this.#cache && Date.now() - this.#cache.at < 10_000) return this.#cache.list

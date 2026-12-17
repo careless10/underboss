@@ -211,7 +211,14 @@ export default class SpeechController {
           sessions.push({ ...(a as any), name, aliases: aliases.filter((x) => x.session === name).map((x) => x.alias), hidden: hidden.has(name) })
         }
       }
-      return { sessions }
+      // What each working one is doing now, in a few words (services/doing.ts): the line under its robot.
+      const { doingWatch } = await import('#services/doing')
+      const doing = doingWatch.now(
+        sessions
+          .filter((s: any) => s.live && s.activity === 'working')
+          .map((s: any) => ({ name: s.name, kind: s.kind === 'codex' ? ('codex' as const) : ('claude' as const), ref: (s.kind === 'codex' ? s.path : s.sessionId) ?? null }))
+      )
+      return { sessions: sessions.map((s) => (doing[s.name] ? { ...s, doing: doing[s.name] } : s)) }
     } catch (error) {
       return response.serviceUnavailable({ error: `claude agents failed: ${(error as Error).message}` })
     }

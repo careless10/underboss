@@ -136,6 +136,7 @@ function sendQuickLine(
         named: q?.named || undefined,
         heard: q?.heard || undefined, // his words it took for a session's name
         focus: q?.focus || undefined, // the session in focus it was given
+        direct: q?.direct || undefined, // he was talking straight to that session (direct mode)
         quick: q?.quick,
         end: q?.end, // his words ended the conversation: the line is the farewell (services/ending.ts)
         // fast quick replies (quick_fast.ts): whose voice it got (draft, pause, final), kept from before, how long it waited

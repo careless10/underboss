@@ -71,6 +71,36 @@ function fail(s) {
 }
 
 /**
+ * Why it didn't start, in the report (17 Dec 2026: a tester's Mac failed four updates in a row with "didn't start here"
+ * and no report said why). The end of a log is added to this run's lines: an install log whole, the bridge's own log only
+ * its errors and plain lines such as a crash's stack (its other lines can hold what the person said). Lines are cut to
+ * 300 characters; report() hides the home folder and anything shaped like a key.
+ */
+function attachLog(file, { lines = 40, errorsOnly = false } = {}) {
+  try {
+    const p = file.replace(/^~(?=[\\/]|$)/, os.homedir())
+    const size = fs.statSync(p).size
+    const buf = Buffer.alloc(Math.min(size, 256_000))
+    const fd = fs.openSync(p, 'r')
+    fs.readSync(fd, buf, 0, buf.length, size - buf.length)
+    fs.closeSync(fd)
+    const keep = (l) => {
+      if (!errorsOnly) return l
+      try {
+        const j = JSON.parse(l)
+        if (!(j.level >= 50)) return null
+        const err = typeof j.err === 'string' ? j.err : (j.err?.message ?? '')
+        return `ERROR ${j.msg ?? ''}${err ? `: ${err}` : ''}`
+      } catch {
+        return l
+      }
+    }
+    const tail = buf.toString('utf8').split('\n').filter(Boolean).map(keep).filter(Boolean).slice(-lines).map((l) => l.slice(0, 300))
+    if (tail.length) recent.push(`--- end of ${file}${errorsOnly ? ' (errors only)' : ''}`, ...tail)
+  } catch {}
+}
+
+/**
  * A failure goes to underbossai.com by itself, so it reaches Menawer's sessions without anyone reading it out
  * (Menawer, 2026-12-11). What is sent: the step, the error, this run's last 40 lines, the platform, the plugin
  * version, the invite code and this computer's install id (to know whose computer it is); the home folder becomes ~
@@ -833,7 +863,10 @@ async function install({ updating = false } = {}) {
       ok('Underboss is running')
       await phoneCanReach()
     }
-    else fail(`Underboss didn't come back within 4 minutes. Its log: ${serviceLog(config.label)}`)
+    else {
+      attachLog(serviceLog(config.label), { errorsOnly: true })
+      fail(`Underboss didn't come back within 4 minutes. Its log: ${serviceLog(config.label)}`)
+    }
   } else if (stoppedForUpdate) (await winService()).start(config.label)
   // A running page would serve the old code: restart it. A first install (or one not connected
   // yet) opens it for the next steps; an update just brings the status page back.
@@ -952,6 +985,8 @@ async function autoUpdate() {
       const times = seen.failed?.version === newest ? seen.failed.times + 1 : 1
       note({ failed: { version: newest, times }, skip: kept && times < 3 ? undefined : newest, result: `${newest} didn't work; ${back ? `${c.pluginVersion} is back` : 'and the old one did not come back'}` })
       say(`Automatic update from ${c.pluginVersion} to ${newest}`)
+      attachLog(log, { lines: 30 })
+      attachLog(serviceLog(c.label), { errorsOnly: true, lines: 20 })
       fail(`${newest} didn't start here; ${back ? 'went back to the version that worked' : 'going back failed too'}`)
     }
   } else note({ result: newest === c.pluginVersion ? `${newest} is the newest` : `${newest} is skipped (it didn't work here)` })

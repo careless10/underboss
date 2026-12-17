@@ -22,6 +22,8 @@ export type HubEventBody =
   | { type: 'coordinator'; status: 'starting' | 'ready' | 'restarting' | 'down'; detail?: string }
   /** How full the coordinator's context is: tokens now, and where the bridge compacts it. */
   | { type: 'coordinator.context'; tokens: number; limit: number; compacting: boolean }
+  /** What each working session is doing now, in a few words (services/doing.ts); sent when a line changes, never replayed. */
+  | { type: 'agents.doing'; doing: Record<string, string> }
   /** `note`: a voice note sent in Chat, shown and played as one (services/voice_note.ts); `text` is its words. */
   | { type: 'turn.queued'; id: string; text: string; source: TurnSource; note?: { secs: number; wave: string }; allowed?: Allowed; replyTo?: ReplyRef }
   | {

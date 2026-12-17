@@ -29,6 +29,8 @@ export type QuickLine = {
   heard?: string
   /** The session in focus it was given (for the log). */
   focus?: string | null
+  /** He was talking straight to a session (direct mode): the line sounds like that session, never a middleman. */
+  direct?: boolean
   quick: string
   /** 'ar' | 'en' on his own bridge; a two-letter code on other people's; '' = unknown. */
   lang: string
@@ -44,13 +46,25 @@ const LIMIT_MS = 5000
 
 const INSTRUCTION = (hints: string, context: Context, sessions: string[], fromText = false, lang: string = '') =>
   (isOwner() ? ownerTask(fromText, lang) : theirTask(fromText, lang)) +
+  (context.direct ? directRule(context.direct, isOwner()) : '') +
   (context.lines.length
     ? personalize('The conversation just before this (oldest first), only to understand him; never repeat it:\n') +
       `${context.lines.map((l) => `- ${l}`).join('\n')}\n`
     : 'No conversation before this.\n') +
   `Session list: ${sessions.length ? sessions.join('; ') : 'none'}\n` +
-  `Session in focus: ${context.focus ?? 'none'}\n\n` +
+  (context.direct ? `Direct mode: ${isOwner() ? 'he is' : 'they are'} talking straight to the session ${context.direct}.\n\n` : `Session in focus: ${context.focus ?? 'none'}\n\n`) +
   (fromText ? '' : `Spelling hints (use a hint only when that word is actually spoken): ${hints}`)
+
+/**
+ * Direct mode (Menawer, 17 Dec 2026: "when I talk to a session directly, the quick reply still says «I'll tell the session»; it
+ * should sound like the session itself is answering, or neutral"): last in the instruction, so it overrides the hand-off rules.
+ */
+const directRule = (session: string, owner: boolean) =>
+  `DIRECT MODE: ${owner ? 'he is' : 'they are'} talking straight to the session "${session}"; it hears the words and answers itself, nobody passes anything on. So "quick" sounds like that session heard ${owner ? 'him' : 'them'}, never like a middleman: never say you will tell, ask, message or pass anything on, and name no session or person. ` +
+  (owner
+    ? 'Arabic: «أبشر، لحظة», «تمام، شغال عليها» when he wants something done, «لحظة، أشوف» for a question. English: "On it", "One sec", "Let me check". '
+    : 'Say it like "On it", "One sec" or "Let me check", in their language. ') +
+  'The cases that return "" still return "".\n\n'
 
 const ownerTask = (fromText: boolean, lang: string) =>
   'Menawer is talking by voice from his Underboss phone app. His words go to voice-coordinator (Claude), which relays them to ' +
@@ -77,8 +91,8 @@ const theirTask = (fromText: boolean, lang: string) => {
     `"lang": the two-letter code of the language most of their words this time are in${spoken && !lang ? ` (they speak ${spoken})` : ''}, or "none" when there are no real words.\n` +
     `"quick": said out loud the moment they stop: a short acknowledgement that they were understood and what happens next; the coordinator answers later. Write it in ${inWhat}, the natural everyday way a native speaker talks${arabic ? ' (Arabic as it is spoken there, in Arabic letters, never Standard Arabic)' : ''}. Decide what they are doing:\n` +
     (lang.startsWith('en') ? '' : '(The lines below are in English only to show what to say: say the same in that language.)\n') +
-    '- They want a session or a person told, asked or messaged, or a session to do something: say only who it goes to, then stop; never the task, never their words back. "Okay, I\'ll tell <the session>", "Okay, I\'ll ask <the person>". The session is "named" when set; only when they name nobody at all ("tell him") the session in focus; a name you can\'t match, or several: "Okay, passing it on".\n' +
-    '- They ask about something: "Okay, one sec, checking <the thing>". They want something done (open, remind, change): "Okay, one sec". Name no session.\n' +
+    '- They want a session or a person told, asked or messaged, or a session to do something: say only who it goes to, then stop; never the task, never their words back. "Okay, I\'ll tell <the session>", "Okay, I\'ll ask <the person>". Name a session only when it is "named", one they said this time; naming nobody ("tell him"): "Okay, I\'ll tell them" with no name, never the session in focus or the last update\'s; a name you can\'t match, or several: "Okay, passing it on".\n' +
+    '- They ask about something or want something done: just "Okay, one sec"; add a few words on what only when they are clear words they said ("Okay, one sec, checking the invoice"), never a word you are not sure you heard. Name no session.\n' +
     '- Answering a question, agreeing, thanks, a greeting, talking to someone in the room, or half a sentence: return "".\n' +
     'Rules: names only from what they said this time. Unclear or garbled words: never repeat them, just "Okay, one sec". A statement, never a question; 3 to 10 everyday words; no emoji; never answer them, promise a result or make up facts.\n\n'
   )
@@ -108,13 +122,15 @@ const RULES = (words: string, fromText: boolean, lang: 'ar' | 'en' | '' = '') =>
   'Discord): the person he named, never a session: «تمام، بسأل <the person>» for a question, «تمام، بطرّش حق <the person>» ' +
   'for a message, «تمام، بطرّشها لك» when it is for himself; English «Okay, I\'ll ask <the person>» or «Okay, I\'ll message ' +
   '<the person>». ' +
-  'Which session: "named" when it is set. Only when he names nobody at all («قوله»، «خله يسوي»، "tell him") the session in ' +
-  'focus. A name you cannot match to the session list or to a person, several names, or nobody named and no session in ' +
-  'focus: «تمام، بوصّلها» or «Okay, passing it on».\n' +
+  'Which session: only "named", a session he said this time. He names nobody («قوله»، «خله يسوي»، "tell him"): ' +
+  '«تمام، بقوله» or «Okay, I\'ll tell them», with no name: never the session in focus or the one the last update was about ' +
+  '(17 Dec: a quarter of named lines named a session he never said). A name you cannot match to the session list or to a ' +
+  'person, or several names: «تمام، بوصّلها» or «Okay, passing it on».\n' +
   '- Anything else he asks or wants (a question, a status check such as «فنان وين واقف؟», a correction such as "no, not ' +
   'X", a follow-up on the last answer such as "shorten it" or "in English", something for you to do such as opening a ' +
-  'map): Arabic: «أبشر، لحظة، <a short phrase of his own clear words>», e.g. «أبشر، لحظة، بشوف <the thing>», or ' +
-  'just «أبشر، لحظة». English: «Okay, one sec, checking <the thing>» or just «Okay, one sec». Name no session.\n' +
+  'map): by default just «أبشر، لحظة» (English: «Okay, one sec»). Add a short topic only when it is two to four clear ' +
+  'Arabic words he said, e.g. «أبشر، لحظة، بشوف الاشتراك»: never an English word, an app, product or session name, a number, ' +
+  'or anything you are not sure you heard right; when in doubt, no topic. Name no session.\n' +
   '- Agreeing, saying he will do it himself, thanks, a greeting, talking to someone in the room, or half a sentence: ' +
   'return "".\n' +
   'Rules: use only names of people, sessions and things he said this time; the conversation below only tells you which ' +
@@ -148,7 +164,7 @@ const RULES = (words: string, fromText: boolean, lang: 'ar' | 'en' | '' = '') =>
  * and the event hub's other events can't push them out. Tests keep them in memory only (they share
  * storage/ with the live bridge).
  */
-export type Context = { lines: string[]; focus: string | null }
+export type Context = { lines: string[]; focus: string | null; direct?: string | null }
 const CONTEXT_LINES = 10
 /**
  * Each line whole (Menawer, 2026-12-04: the 300-character cut "causes problems, especially with my own words";
@@ -230,9 +246,10 @@ function save() {
   }, 1000)
 }
 
-export function recentContext(picked: string | null = null): Context {
+/** `direct`: the session he is talking straight to (direct mode), which is also the one in focus. */
+export function recentContext(direct: string | null = null): Context {
   const { lines, focus } = keptContext()
-  return { lines, focus: picked || focus }
+  return { lines, focus: direct || focus, direct: direct || null }
 }
 
 /** Other people's: any language, decided before the line is written (written after it, a French request got an English line). */
@@ -323,7 +340,8 @@ export async function quickLine(wav: Buffer, sessionNames: string[] = [], contex
     const j: any = await res.json()
     const raw = (j.candidates?.[0]?.content?.parts ?? []).map((p: any) => p.text ?? '').join('')
     const out = JSON.parse(raw)
-    return { transcript: String(out.transcript ?? '').trim(), ...pick(out, sessionNames), ms: Date.now() - t0 }
+    const transcript = String(out.transcript ?? '').trim()
+    return { transcript, ...pick(out, sessionNames, context), ...(context.direct ? { direct: true } : {}), ms: Date.now() - t0 }
   } catch (err) {
     logger.warn({ err: (err as Error).message?.slice(0, 200), ms: Date.now() - t0 }, 'quick line: failed')
     return null
@@ -373,7 +391,7 @@ export async function quickLineFromText(text: string, sessionNames: string[] = [
     const j: any = await res.json()
     const out = JSON.parse(j.choices?.[0]?.message?.content ?? '{}')
     // The language is the bridge's (langOf): a line the model wrote in the other one is dropped by pick().
-    return { transcript: text, ...pick({ ...out, transcript: text, lang: lang || out.lang }, sessionNames), focus: context.focus, ms: Date.now() - t0 }
+    return { transcript: text, ...pick({ ...out, transcript: text, lang: lang || out.lang }, sessionNames, context), focus: context.focus, ...(context.direct ? { direct: true } : {}), ms: Date.now() - t0 }
   } catch (err) {
     logger.warn({ err: (err as Error).message?.slice(0, 200), ms: Date.now() - t0 }, 'quick line: OpenAI failed')
     return null
@@ -381,20 +399,90 @@ export async function quickLineFromText(text: string, sessionNames: string[] = [
 }
 
 /** The named session, line and language from a model's JSON, with the line checked (same for Gemini and OpenAI). */
-function pick(out: any, sessionNames: string[]) {
-  let quick = cleanLine(String(out.quick ?? ''))
+function pick(out: any, sessionNames: string[], context: Context = { lines: [], focus: null }) {
+  const raw = cleanLine(String(out.quick ?? ''))
+  const named = namedSession(out, sessionNames)
+  let quick = guardLine(raw, {
+    lang: String(out.lang ?? '').slice(0, 2).toLowerCase(),
+    direct: context.direct ?? null,
+    named,
+    words: String(out.transcript ?? ''),
+    sessionNames,
+  })
   if (!isOwner()) {
     const lang = String(out.lang ?? '').slice(0, 2).toLowerCase()
     // In another language than they spoke, by its letters: not said.
     const spoken = languageOf(String(out.transcript ?? ''))
     const written = quick ? languageOf(quick) : null
     if (spoken && written && spoken.slice(0, 2) !== written.slice(0, 2)) quick = ''
-    return { named: namedSession(out, sessionNames), heard: String(out.heard ?? '').trim(), quick, lang: lang === 'no' ? '' : lang }
+    return { named, heard: String(out.heard ?? '').trim(), quick, lang: lang === 'no' ? '' : lang }
   }
   const lang: QuickLine['lang'] = out.lang === 'ar' || out.lang === 'en' ? out.lang : ''
   // A line in the other language than he spoke (seen 2026-12-03: "Okay, one sec" after Arabic): not said.
   if ((lang === 'ar' && !/[\u0600-\u06FF]/.test(quick)) || (lang === 'en' && /[\u0600-\u06FF]/.test(quick))) quick = ''
-  return { named: namedSession(out, sessionNames), heard: String(out.heard ?? '').trim(), quick, lang }
+  return { named, heard: String(out.heard ?? '').trim(), quick, lang }
+}
+
+/** How he says the usual sessions out loud (the same names the rules above give the model). */
+const SPOKEN: Record<string, string> = {
+  fannan: 'فنان',
+  sho6sho6: 'شوط شوط',
+  meqnas: 'مقناص',
+  coolify: 'كوليفاي',
+  'voice-app': 'الفويس آب',
+  secretary: 'السكرتير',
+  whatsapp: 'الواتساب',
+  discord: 'الديسكورد',
+}
+/** The ways a session can be said: its name, with spaces, without "-orchestrator", his nicknames, the Arabic above. */
+function spokenForms(session: string): string[] {
+  const base = session.replace(/-orchestrator(-\d+)?$/i, '')
+  const forms = new Set([session, session.replace(/-/g, ' '), base, base.replace(/-/g, ' ')])
+  for (const [k, ar] of Object.entries(SPOKEN)) if (base.toLowerCase() === k || base.toLowerCase().startsWith(`${k}-`)) forms.add(ar)
+  for (const a of listAliases()) if (a.session === session) forms.add(a.alias)
+  return [...forms].filter((x) => x.trim().length >= 3)
+}
+const said = (text: string, form: string) => {
+  const t = text.toLowerCase()
+  const f = form.toLowerCase()
+  return /[a-z0-9]/.test(f) ? new RegExp(`(^|[^a-z0-9])${f.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^a-z0-9])`).test(t) : t.includes(f)
+}
+const HANDOFF = /(بقول|بقوله|بقولها|بوصّل|بوصل|بطرّش|بطرش|بسأل|أسأل|\b(tell|ask|message|send|pass(ing)? it on)\b)/i
+const PLAIN: Record<string, string> = { ar: 'أبشر، لحظة', en: 'Okay, one sec' }
+const UNNAMED: Record<string, string> = { ar: 'تمام، بقوله', en: "Okay, I'll tell them" }
+
+/**
+ * The line checked after the model (17 Dec 2026, from 1,483 of his real turns: docs/quick-replies-review.md), so these can't
+ * slip through whatever the model writes:
+ *  - direct mode: no hand-off and no session's name; the session itself is answering, so a plain wait instead;
+ *  - a session he didn't say this time (the model took the one in focus or guessed: a quarter of named lines): the
+ *    hand-off without a name, «تمام، بقوله»;
+ *  - English letters inside an Arabic line (misheard or English words said back): only its wait part, «أبشر، لحظة»;
+ *  - hyphens in an Arabic line become spaces.
+ * '' when nothing fits a language without a set wording (other people's languages).
+ */
+export function guardLine(quick: string, o: { lang: string; direct: string | null; named: string; words: string; sessionNames: string[] }): string {
+  if (!quick) return quick
+  const arabic = /[\u0600-\u06FF]/.test(quick)
+  const lang = arabic ? 'ar' : o.lang === 'ar' ? 'ar' : o.lang
+  const q = arabic ? quick.replace(/(?<=\S)-(?=\S)/g, ' ') : quick
+  const mentioned = o.sessionNames.filter((s) => spokenForms(s).some((f) => said(q, f)))
+  if (o.direct) return HANDOFF.test(q) || mentioned.length ? (PLAIN[lang] ?? '') : q
+  // A name two sessions share («فنان» for fannan-orchestrator and fannan-demo) counts for the one he named.
+  const namedForms = o.named ? spokenForms(o.named) : []
+  const guessed = mentioned.filter(
+    (s) =>
+      s !== o.named &&
+      !spokenForms(s).some((f) => said(o.words, f)) &&
+      !spokenForms(s).filter((f) => said(q, f)).every((f) => namedForms.includes(f))
+  )
+  if (guessed.length) return HANDOFF.test(q) ? (UNNAMED[lang] ?? '') : (PLAIN[lang] ?? '')
+  if (arabic && /[A-Za-z]/.test(q)) {
+    const head = q.split('،').slice(0, 2).join('،').trim()
+    if (!/[A-Za-z]/.test(head) && !HANDOFF.test(head)) return head
+    return HANDOFF.test(q) ? UNNAMED.ar : PLAIN.ar
+  }
+  return q
 }
 
 /**
