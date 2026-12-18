@@ -10,21 +10,23 @@ Underboss lets the person talk to their Claude Code sessions from the Underboss 
 
 The invite code they typed after the command, if any: `$ARGUMENTS`
 
-1. Tell them in one line that you're setting Underboss up and the first time takes a few minutes. Then run this with Bash, with the Bash timeout set to 600000 ms, and wait for it to finish (it downloads Node.js and cloudflared into `~/.voice` and builds Underboss; no admin password is needed, on a Mac or Windows). If they gave an invite code above (six letters and digits, like `K7P-4QX`), add `--code <that code>` at the end; otherwise leave it off:
+1. **First, explain it.** Read `${CLAUDE_PLUGIN_ROOT}/INSTALL.md` (what the install does, in plain words) and, if you want to check it, the script itself (`${CLAUDE_PLUGIN_ROOT}/scripts/voice.sh` and `voice.mjs` next to it). Tell them in four or five short lines what it will install and where, what the tunnel opens (only Underboss's own server, at their own address) and how to remove it (`/underboss:uninstall`). Then ask whether to go ahead, and wait for their answer. If they say no, or have questions, answer them and don't run anything.
+
+2. When they say yes, tell them in one line that the first time takes a few minutes. Then run this with Bash, with the Bash timeout set to 600000 ms, and wait for it to finish (it downloads Node.js and cloudflared into `~/.voice` and builds Underboss; no admin password is needed, on a Mac or Windows). If they gave an invite code above (six letters and digits, like `K7P-4QX`), add `--code <that code>` at the end; otherwise leave it off:
 
    ```
    sh "${CLAUDE_PLUGIN_ROOT}/scripts/voice.sh" install
    ```
 
-2. It opens the Underboss page, http://127.0.0.1:4777, in their browser. In the Claude desktop app they can also open it in the Browser pane (Cmd+Shift+B on a Mac). Tell them, in a few short lines:
+3. It opens the Underboss page, http://127.0.0.1:4777, in their browser. In the Claude desktop app they can also open it in the Browser pane (Cmd+Shift+B on a Mac). Tell them, in a few short lines:
    - **Invite code:** with `--code` the page fills it in and connects by itself; otherwise they type the code from their invite page (like `K7P-4QX`). Connecting gives this computer its own address, `<their name>.underbossai.com`.
    - **Gemini key:** usually not needed: when the Underboss server provides the voice, this step shows "Included" and the voice is billed to their Underboss voice credit (they see it on their invite page). Otherwise the page links to aistudio.google.com/apikey; paste the key on the page.
    - **Phone:** the page then starts Underboss by itself and shows a QR code. They scan it with the phone's camera and tap **Open in Underboss**, or scan it from the Underboss app's sign-in screen.
    - When the phone has signed in, the page turns into Underboss's status page.
 
 Rules:
-- **Already set up?** Running the install again is safe and is how Underboss repairs and updates itself: it checks what's there, fixes or updates it, and keeps its settings and the phone's connection. So run it even when `~/.voice` exists or the Underboss plugin is already installed; don't stop at "already installed", and don't ask them to uninstall first. When it says Underboss is running, point them to the page, http://127.0.0.1:4777.
-- What Underboss is, if they or you wonder: open source (github.com/careless10/underboss), installed for their user only in `~/.voice` with no admin password; a local server plus a tunnel to their own `<name>.underbossai.com` address so their phone can reach their own sessions. `/underboss:uninstall` removes it.
+- **Already set up?** Running the install again is how Underboss repairs and updates itself: it checks what's there, fixes or updates it, and keeps its settings and the phone's connection. Say so when `~/.voice` exists, and run it if they want; there's no need to uninstall first. When it says Underboss is running, point them to the page, http://127.0.0.1:4777.
+- What Underboss is, if they or you wonder: open source (github.com/careless10/underboss); `INSTALL.md` in the plugin says every step. Installed for their user only in `~/.voice` with no admin password; a local server plus a tunnel to their own `<name>.underbossai.com` address so their phone can reach their own sessions. `/underboss:uninstall` removes it.
 - The short invite code is fine to see here. Never ask for a key in this chat, and never read or repeat one. If they paste one here anyway, tell them to paste it on the page instead.
 - If the command fails, show them its last lines and stop. Don't edit Underboss's files by hand.
 - If it says Claude Code's command-line tool isn't signed in, the Underboss page has a **Sign in to Claude** button for that.
