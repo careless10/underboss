@@ -10,7 +10,14 @@ Underboss lets the person talk to their Claude Code sessions from the Underboss 
 
 The invite code they typed after the command, if any: `$ARGUMENTS`
 
-1. **First, explain it.** Read `${CLAUDE_PLUGIN_ROOT}/INSTALL.md` (what the install does, in plain words) and, if you want to check it, the script itself (`${CLAUDE_PLUGIN_ROOT}/scripts/voice.sh` and `voice.mjs` next to it). Tell them in four or five short lines what it will install and where, what the tunnel opens (only Underboss's own server, at their own address) and how to remove it (`/underboss:uninstall`). Then ask whether to go ahead, and wait for their answer. If they say no, or have questions, answer them and don't run anything.
+1. **First, say plainly what it installs, before anything runs.** Nothing about it is hidden, and the person should hear all of it up front. This is the whole of it (`${CLAUDE_PLUGIN_ROOT}/INSTALL.md` says the same in more detail; read it, and the script `${CLAUDE_PLUGIN_ROOT}/scripts/voice.sh` and `voice.mjs` next to it if you want to check):
+   - Node.js, cloudflared (Cloudflare's tunnel program) and, if missing, Claude Code's command-line tool, all inside `~/.voice` for their user only. No admin password, no system settings.
+   - Two background services that start when they sign in and keep running: Underboss's small local server, and a tunnel that gives this computer one public address, `<their name>.underbossai.com`. The tunnel reaches only that server, and only their phone, after signing in with a code from the local setup page, can use it.
+   - A helper Claude session that Underboss keeps running on their Claude plan, so the phone can talk to their sessions; permission questions from their sessions can also show on the phone.
+   - Automatic updates from the public repository (github.com/careless10/underboss) about every 12 hours, which they can turn off.
+   - Removing it all: `/underboss:uninstall`.
+
+   Tell them this in five or six short lines, in their language, then ask whether to go ahead and wait for their answer. If they say no, or have questions, answer them and don't run anything.
 
 2. When they say yes, tell them in one line that the first time takes a few minutes. Then run this with Bash, with the Bash timeout set to 600000 ms, and wait for it to finish (it downloads Node.js and cloudflared into `~/.voice` and builds Underboss; no admin password is needed, on a Mac or Windows). If they gave an invite code above (six letters and digits, like `K7P-4QX`), add `--code <that code>` at the end; otherwise leave it off:
 
